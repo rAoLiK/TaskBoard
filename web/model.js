@@ -227,6 +227,22 @@
         state.projects[state.projects.indexOf(old)] = p;
       }
       ensure(!state.projects.some(other => other !== p && other.name.toLowerCase() === p.name.toLowerCase()), '项目名称已存在，请检查归档');
+    } else if (kind === 'git.branch') {
+      p = project(state, action.projectId);
+      checkVersion(p, action);
+      ensure(!p.archived, '请先恢复项目');
+      const name = ref(action.name);
+      summary = '从 ' + ref(action.source) + ' 创建分支 ' + name;
+      if (action.taskId) {
+        const old = task(state, action.taskId);
+        ensure(!old.archived && old.projectId === p.id, '请选择本项目的未归档任务');
+        checkVersion(old, { version: action.taskVersion });
+        const branches = unique([name, ...old.branches]);
+        ensure(branches.length <= 32, '分支超过 32 项');
+        t = { ...old, version: old.version + 1, updated: now, branches };
+        state.tasks[state.tasks.indexOf(old)] = t;
+        summary += '，设为主关联分支';
+      }
     } else if (kind === 'task.add') {
       p = project(state, action.projectId);
       ensure(!p.archived, '请先恢复项目');
