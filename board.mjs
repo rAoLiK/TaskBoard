@@ -5,7 +5,8 @@ import { resolve } from 'node:path';
 import core from './web/model.js';
 import text from './web/handoff.js';
 import { Store, decode } from './lib/store.mjs';
-import { inspect, compare, localPath, portablePath } from './lib/git.mjs';
+import { localPath, portablePath } from './lib/git.mjs';
+import { inspectOne, comparison, profiles, configure, discover } from './lib/connections.mjs';
 import { serviceCommand } from './lib/service.mjs';
 
 const { ensure, project, task, code, owner, STATUS } = core;
@@ -14,7 +15,9 @@ const HELP = [
   '',
   'open | start | serve | stop          打开 / 后台启动 / 前台运行 / 停止',
   'projects                            列出项目',
-  'project <名称> [--path 目录] [--base main]',
+  'project <名称> [--host 连接名] [--path 目录] [--base main]',
+  'connections | connect <连接名> --target SSH别名 [--fallback 备用别名]',
+  'discover --host 连接名 [--path 服务器目录]',
   'list [--project 名称或编号] [--status todo] [--role ai] [--branch 分支]',
   'show <编号>                          查看任务与协作记录',
   'add --project 名称 --title 标题 [--branch 分支] [--check 验收项]',
@@ -34,7 +37,7 @@ const HELP = [
 
 const booleans = ['help','yes','json','archived','unblock','clear-branches'];
 const repeated = ['branch','check','commit','pass'];
-const strings = ['port','path','base','as','version','project','role','owner','title',
+const strings = ['port','path','host','target','fallback','base','as','version','project','role','owner','title',
   'priority','description','due','status','blocked','text','result','artifacts'];
 const options = Object.fromEntries([...booleans, ...strings, ...repeated].map(name => [name,
   { type: booleans.includes(name) ? 'boolean' : 'string', multiple: repeated.includes(name) }]));
@@ -79,7 +82,13 @@ async function main() {
   const id = Number(value?.replace(/^#/, ''));
   const byId = p => state.projects.find(row => row.id === p);
   if (cmd === 'projects') {
-    emit(state.projects, state.projects.map(p => [p.id, p.name, p.base, p.path, p.archived ? '已归档' : ''].join('\t')).join('\n'));
+    emit(state.projects, state.projects.map(p => [p.id, p.name, p.base, p.host, p.path, p.archived ? '已归档' : ''].join('\t')).join('\n'));
+    return;
+  }
+  if (['connections','connect','discover'].includes(cmd)) {
+    if (cmd === 'connections') emit(await profiles(store));
+    if (cmd === 'connect') emit(await configure(store, { name: value, target: v.target, fallback: v.fallback }));
+    if (cmd === 'discover') emit(await discover(store, v.host, v.path));
     return;
   }
   if (cmd === 'list') {
@@ -94,7 +103,7 @@ async function main() {
   if (cmd === 'show') {
     const t = task(state, id);
     const p = byId(t.projectId);
-    const repo = await inspect(p);
+    const repo = await inspectOne(store, p).catch(error => ({ kind: 'error', message: error.message }));
     const events = state.events.filter(e => e.taskId === t.id);
     emit({ task: t, project: p, events, repo }, text.details(state, t, { repo }) + '\n任务版本　' + t.version);
     return;
@@ -103,9 +112,9 @@ async function main() {
     const p = projectFor(state, v.project);
     if (cmd === 'compare') {
       ensure(v.branch?.length === 1, '请用 --branch 指定一个分支');
-      emit(await compare(p, v.branch[0], v.base));
+      emit(await comparison(store, p, v.branch[0], v.base));
     } else {
-      const repo = await inspect(p);
+      const repo = await inspectOne(store, p);
       emit(repo, repo.kind === 'repo' ? repo.branches.map(b => [b.active ? '*' : '', b.name, b.hash.slice(0, 10), b.worktree].join('\t')).join('\n') : repo.message);
     }
     return;
@@ -123,7 +132,8 @@ async function main() {
     ensure(value && v.yes, '恢复将替换当前数据，请指定备份文件并加 --yes');
     action = { type: 'restore', revision: state.revision, data: decode(await readFile(resolve(value), 'utf8')) };
   } else if (cmd === 'project') {
-    action = { type: 'project.add', data: { name: value, path: v.path ? portablePath(localPath(v.path)) : '', base: v.base || '' } };
+    action = { type: 'project.add', data: { name: value, host: v.host || '',
+      path: v.host ? v.path : v.path ? portablePath(localPath(v.path)) : '', base: v.base || '' } };
   } else if (cmd === 'add') {
     action = { type: 'task.add', projectId: projectFor(state, v.project).id, data: form(v) };
   } else {

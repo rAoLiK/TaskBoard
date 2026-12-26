@@ -67,9 +67,13 @@
   function unique(values) { return [...new Set(values)]; }
   function projectFields(data) {
     object(data);
+    const host = clean(data.host ?? '', 80, '连接名称');
+    const path = clean(data.path ?? '', 2048, '项目路径');
+    ensure(!host || /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(host), '请使用字母、数字、点、横线或下划线命名 SSH 连接');
+    ensure(!host || /^\/[^/]/.test(path), '服务器工程请填写绝对路径');
     return {
       name: clean(data.name, 80, '项目名称', true),
-      path: clean(data.path ?? '', 2048, '项目路径'),
+      path, host,
       base: data.base ? ref(data.base) : ''
     };
   }
@@ -229,6 +233,7 @@
       ensure(!state.projects.some(other => other !== p && other.name.toLowerCase() === p.name.toLowerCase()), '项目名称已存在，请检查归档');
     } else if (kind === 'git.branch') {
       p = project(state, action.projectId);
+      ensure(!p.host, '服务器仓库只提供只读查询', 403);
       checkVersion(p, action);
       ensure(!p.archived, '请先恢复项目');
       const name = ref(action.name);
