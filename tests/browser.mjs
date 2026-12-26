@@ -89,6 +89,15 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     assert.equal((await current()).checks.length,2);
     assert.equal(await page.locator('demo').count(),0);
     assert.ok((await text(card)).includes('<demo>'));
+    await launch(); await tab('git'); await loc('.compare-summary').waitFor();
+    assert.match(await text('.commit-list'),/RTL update/);
+    await act('toggle-sha'); await tab('delivery');
+    assert.ok(git('rev-parse','feat/rtl').startsWith(await loc('#field-commits').inputValue()));
+    await submit(); await closed();
+    assert.equal((await current()).commits[0].length,12);
+    await launch(); await tab('git'); await loc('.compare-summary').waitFor();
+    await act('toggle-sha'); await submit(); await closed();
+    assert.equal((await current()).commits.length,0);
   });
   await expected('搜索、筛选、拖动变更状态、跨分支移动',async()=>{
     await loc('#task-q').fill('无此内容');
@@ -194,6 +203,11 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await (await download).saveAs(file);
     const saved = JSON.parse(await readFile(file,'utf8'));
     assert.deepEqual(saved.tasks,(await store.read()).tasks);
+    const zip = page.waitForEvent('download');
+    await act('pack');
+    const archive = join(parent,'portable.zip');
+    await (await zip).saveAs(archive);
+    assert.equal((await readFile(archive)).readUInt32LE(0),0x04034b50);
     await act('close');
     await act('add-task'); await fill('title','临时任务'); await submit(); await closed();
     assert.equal((await store.read()).tasks.length,2);

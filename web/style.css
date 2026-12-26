@@ -251,6 +251,8 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
 }
 .dialog-body label > input, .dialog-body label > select, .dialog-body label > textarea { display: block; margin-top: 5px; }
 .dialog-body label:last-child { margin-bottom: 0; }
+.dialog-body label.inline-check { display: flex; align-items: center; margin: 0; font-size: 13px; font-weight: 400; }
+.dialog-body .inline-check input[type=checkbox] { margin: 0; }
 .dialog-body h3:not(:first-child) { margin-top: 22px; }
 .dialog-body h3 { margin-bottom: 10px; }
 .dialog-body p { margin: 0 0 12px; }
@@ -292,6 +294,10 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
 .files td:first-child { width: 72px; }
 .commit-list td:first-child, .commit-list td:last-child { width: 92px; }
 .compare-summary { padding: 12px; background: var(--pale); }
+.target-tree { margin-bottom: 12px; font-size: 13px; overflow-wrap: anywhere; color: var(--muted); }
+.target-tree .mono { min-width: 140px; flex: 1 1 45%; }
+.target-tree .spacer { flex: 0 0 0; }
+.target-tree .row { gap: 6px 12px; }
 #toast { position: fixed; inset: auto 24px 24px auto; max-width: min(90vw,540px); color: white; background: #25333d; padding: 11px 18px; z-index: 20; }
 #toast.error { background: #a40000; }
 .clipboard { position: fixed; top: -10000px; }
@@ -351,7 +357,7 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
   .form-grid.task-meta label:nth-child(5) { grid-column: span 2; }
   .edit-title { display: block; }
   .edit-title label:first-child:not(.grow) { max-width: none; margin-bottom: 12px; }
-  .subtabs { gap: 18px; overflow-x: auto; }
+  .subtabs { gap: 14px; overflow-x: auto; }
   .subtabs button { font-size: 13px; flex-shrink: 0; }
   .chosen { flex-wrap: wrap; gap: 8px; }
 }
@@ -372,6 +378,7 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
   #toast { inset: auto 14px 14px; }
 }
 @media (max-width: 385px) {
+  .subtabs { gap: 11px; flex-wrap: wrap; }
   .bar nav { gap: 14px; }
   .segments button { padding-inline: 8px; min-width: 45px; }
   .filters .check { flex-basis: 45%; }

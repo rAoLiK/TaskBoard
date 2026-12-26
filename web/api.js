@@ -101,6 +101,7 @@
       if (error.name === 'TimeoutError') throw new Error('请求超时，请刷新确认操作结果');
       throw new Error('本地服务未连接，请运行“启动看板.cmd”后刷新');
     }
+    if (res.ok && res.headers.get('Content-Type') === 'application/zip') return res.blob();
     const value = await res.json();
     if (!res.ok) throw new C.BoardError(value.error || '请求失败', res.status);
     return value;

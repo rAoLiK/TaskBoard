@@ -8,6 +8,7 @@ import { Store, decode } from './lib/store.mjs';
 import { localPath, portablePath } from './lib/git.mjs';
 import { inspectOne, comparison, profiles, configure, discover } from './lib/connections.mjs';
 import { serviceCommand } from './lib/service.mjs';
+import { makePortable } from './lib/portable.mjs';
 
 const { ensure, project, task, code, owner, STATUS } = core;
 const HELP = [
@@ -29,13 +30,14 @@ const HELP = [
   'archive <编号> | unarchive <编号>',
   'branches --project 名称 | compare --project 名称 --branch 分支 [--base main]',
   'export <新文件.json> | restore <备份.json> --yes',
+  'pack <迁移包.zip> [--connections]    导出程序与看板数据，可选 SSH 目标',
   '',
   '状态  todo / doing / review / done    角色  ai / human / none',
   '多值  --branch、--check、--commit 可重复。--json 输出结构化结果。',
   '完整选项与并发用法见 README.md。'
 ].join('\n');
 
-const booleans = ['help','yes','json','archived','unblock','clear-branches'];
+const booleans = ['help','yes','json','archived','unblock','clear-branches','connections'];
 const repeated = ['branch','check','commit','pass'];
 const strings = ['port','path','host','target','fallback','base','as','version','project','role','owner','title',
   'priority','description','due','status','blocked','text','result','artifacts'];
@@ -117,6 +119,12 @@ async function main() {
       const repo = await inspectOne(store, p);
       emit(repo, repo.kind === 'repo' ? repo.branches.map(b => [b.active ? '*' : '', b.name, b.hash.slice(0, 10), b.worktree].join('\t')).join('\n') : repo.message);
     }
+    return;
+  }
+  if (cmd === 'pack') {
+    ensure(value && /\.zip$/i.test(value), '请指定新的 ZIP 文件名');
+    await writeFile(resolve(value), await makePortable(store, v.connections), { flag: 'wx', mode: 0o600 });
+    emit({ path: resolve(value) }, resolve(value));
     return;
   }
   if (cmd === 'export') {

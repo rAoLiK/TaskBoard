@@ -109,7 +109,7 @@
       const row = A.branch(A.editor.pid,name);
       return `<div class="chosen"><span class="mono split">${h(name)}</span>
         <span class="small subtle">${row ? row.worktree ? '已检出' : row.remote ? '远端跟踪' : '本地' :
-          repo(A.editor.pid)?.kind === 'repo' ? '未检出引用' : ''}</span>${gap}
+          repo(A.editor.pid)?.kind === 'repo' ? '引用不存在' : ''}</span>${gap}
         ${i ? button('main-ref','设为首项','link small','data-index="' + i + '"') : ''}
         ${button('remove-ref','移除','link small','data-index="' + i + '"')}</div>`;
     }).join('');
@@ -135,6 +135,7 @@
     for (const el of $$('[data-pane]',panel)) el.hidden = el.dataset.pane !== tab;
     for (const el of $$('[data-tab]',panel)) el.setAttribute('aria-pressed',String(el.dataset.tab === tab));
     $('.dialog-body',panel).scrollTop = 0;
+    if (tab === 'git') taskGit();
   }
 
   A.openTask = (taskId, defaults = {}) => {
@@ -162,6 +163,7 @@
       <div class="subtabs">
         ${button('task-tab','任务详情','','data-tab="details"')}
         ${button('task-tab','交付与验收' + (checks.length ? '　' + checks.filter(c=>c.done).length + '/' + checks.length : ''),'','data-tab="delivery"')}
+        ${t && p.path && !A.offline && !p.archived ? button('task-tab','Git 变更','','data-tab="git"') : ''}
         ${t ? button('task-tab','协作记录　' + events.length,'','data-tab="history"') : ''}
       </div>
       <fieldset data-pane="details"${check(locked,'disabled')}>
@@ -185,6 +187,7 @@
         <label>产物与参考路径${area('artifacts',t?.artifacts,3,'maxlength="8000" class="mono" placeholder="报告、日志或结果路径，每行一项"')}</label>
         ${t && !locked && status !== 'done' ? button('reply','粘贴 AI 回填','link') : ''}
       </fieldset>
+      <div data-pane="git" hidden></div>
       ${t ? `<div data-pane="history" hidden>
         ${locked ? '' : `<label>留言${area('note','',3,'maxlength="20000" placeholder="记录决策、问题或复核意见"')}</label>
           <div class="inline note-tools"><span class="subtle small">记录为人工留言</span>${gap}${button('post-note','添加留言')}</div>`}
@@ -468,7 +471,10 @@
         <h3>恢复</h3>
         <label>选择看板 JSON 备份<input type="file" id="import-file" accept=".json,application/json"></label>
         <div id="preview" class="muted"></div>
-        ${A.offline ? '' : '<p class="muted">迁移时可停止服务后复制整个看板文件夹。换机后请检查 SSH 配置和项目路径。</p>'}`,
+        ${A.offline ? '' : `<h3>迁移到另一台电脑</h3>
+          <div class="row">${button('pack','下载迁移包 ZIP')}
+            <label class="check inline-check"><input id="include-connections" type="checkbox">包含 SSH 目标地址</label></div>
+          <p class="muted">包含程序和当前看板数据。保留 Git 历史及自动备份时，请停止服务后复制整个看板文件夹。</p>`}`,
       footer: gap + cancel + '<button type="submit" disabled id="restore">恢复备份</button>',
       onSubmit: async () => {
         if (!backup) return;
@@ -531,26 +537,61 @@
     }).join('');
     open({ type: 'wide', title: h(p.name) + '　工作树', body: (r.stale ? '<p class="notice">缓存于 ' + date(r.synced,'full') + '</p>' : '') + body, watch: false });
   };
-  A.openCompare = async (pid, name) => {
-    const p = project(pid);
+  function treeDetails(pid, name) {
     const r = repo(pid);
+    const b = A.branch(pid,name);
+    if (!b) return '未找到该分支，可能尚未创建或已删除。';
+    const tree = r.worktrees.find(t => !b.remote && t.branch === name);
+    if (!tree) return b.remote ? '远端跟踪分支，无本地工作树。' : '此分支没有已检出的工作树。';
+    const state = tree.warning || (tree.dirty ? tree.dirty + ' 项变更' : '工作区干净');
+    return `<div class="row"><span class="mono split">${h(tree.path)}</span>${gap}
+      <span class="small ${tree.dirty || tree.warning ? 'dirty' : 'muted'}">${h(state)}</span>
+      ${button('copy-value','复制路径','link small','data-value="' + h(tree.path) + '"')}</div>`;
+  }
+  function commitButton(sha, embedded) {
+    const linked = embedded && split(val('commits')).some(c => sha.startsWith(c.toLowerCase()));
+    if (embedded && A.editor?.locked) return linked ? '<span class="subtle">已关联</span>' : '';
+    return button(embedded ? 'toggle-sha' : 'bind-commit',
+      embedded ? linked ? '取消关联' : '关联提交' : '关联任务', 'link nowrap', 'data-sha="' + h(sha) + '"');
+  }
+  function compareForm(r,name,targets) {
     const choices = r.branches.filter(b=>b.hash).map(b=>b.name);
-    const token = open({ type: 'wide', title: h(p.name) + '　分支比较', watch: false,
-      body: `<div class="form-grid two">
-        <label>目标分支${select('target',optList(choices,name),'class="mono"')}</label>
-        <label>比较基线${select('base',optList(choices,r.base),'class="mono"')}</label>
-      </div>
-      <div id="comparison" aria-live="polite"></div>`,
-      footer: button('compare-tasks','查看分支任务','link') + gap + button('compare-add','新建任务','primary') });
+    return `<div class="form-grid two">
+      <label>目标分支${select('target',optList(targets || choices,name),'class="mono" data-skip="true"')}</label>
+      <label>比较基线${select('base',optList(choices,r.base),'class="mono" data-skip="true"')}</label>
+    </div>
+    <div id="target-tree" class="target-tree"></div>
+    <div id="comparison" aria-live="polite"></div>`;
+  }
+  function taskGit() {
+    const {pid,branches} = A.editor;
+    const r = repo(pid);
+    const pane = $('[data-pane=git]');
+    const names = branches.filter(name=>A.branch(pid,name)?.hash);
+    if (!names.length) {
+      pane.innerHTML = '<p class="muted">请在任务详情中关联已有提交的分支。</p>';
+      return;
+    }
+    if (r?.stale) {
+      pane.innerHTML = '<p class="notice">当前仅有缓存，恢复连接后可比较提交。</p>' +
+        names.map(n=>treeDetails(pid,n)).join('');
+      return;
+    }
+    pane.innerHTML = compareForm(r,names[0],names);
+    wireCompare(pid,modalNumber,true).catch(A.error);
+  }
+  async function wireCompare(pid,token,embedded) {
     let generation = 0;
     async function refresh() {
       const n = ++generation;
       const params = new URLSearchParams({ p: pid, target: val('target'), base: val('base') });
       const node = $('#comparison');
+      const info = $('#target-tree');
+      if (info) info.innerHTML = treeDetails(pid, val('target'));
       node.innerHTML = '<div class="empty">正在读取提交…</div>';
       let result;
       try { result = await A.request('compare?' + params); }
-      catch (error) { node.textContent = error.message; return; }
+      catch (error) { if (n === generation) node.textContent = error.message; return; }
       if (n !== generation || token !== modalNumber) return;
       const { target, base, commits, files, ahead, behind, total, added, deleted, unrelated } = result;
       const history = base.name === target.name;
@@ -560,13 +601,22 @@
         ${commits.length ? `<table class="commit-list"><tbody>${commits.map(c =>
           `<tr><td>${button('copy-value',h(c.hash.slice(0,8)),'link mono','title="复制完整提交号" data-value="' + h(c.hash) + '"')}</td>
           <td class="split">${h(c.subject)}<div class="subtle small">${h(c.author)}　${date(c.date,'day')}</div></td>
-          <td>${button('bind-commit','关联任务','link nowrap','data-sha="' + h(c.hash) + '"')}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">无独有提交</p>'}
+          <td>${commitButton(c.hash,embedded)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">无独有提交</p>'}
         ${files.length ? `<h3>相对共同祖先的变更${total > files.length ? '（前 150 项）' : ''}</h3>
         <table class="files"><tbody>${files.map(f=>`<tr><td class="mono nowrap">+${h(f.plus)}　−${h(f.minus)}</td>
           <td class="mono split">${h(f.path)}</td></tr>`).join('')}</tbody></table>` : ''}`;
     }
     field('target').onchange = refresh;
     field('base').onchange = refresh;
+    await refresh();
+  }
+
+  A.openCompare = async (pid, name) => {
+    const p = project(pid);
+    const r = repo(pid);
+    const token = open({ type: 'wide', title: h(p.name) + '　分支比较', watch: false,
+      body: compareForm(r,name),
+      footer: button('compare-tasks','查看分支任务','link') + gap + button('compare-add','新建任务','primary') });
     A.compareAction = async (op, sha) => {
       const target = val('target');
       if (op === 'compare-add') { close(); A.openTask(0,{ p: pid, branch: target }); return; }
@@ -584,7 +634,7 @@
       A.render();
       A.toast('已关联到 ' + C.code(t.id));
     };
-    await refresh();
+    await wireCompare(pid,token,false);
   };
 
   A.openBranch = pid => {
@@ -684,8 +734,23 @@
       case 'export-json':
         A.download('engineering-board-' + todayString() + '-r' + A.state.revision + '.json',JSON.stringify(A.state,null,2) + '\n','application/json');
         break;
+      case 'pack': {
+        const address = $('#include-connections').checked;
+        const archive = await A.request('portable' + (address ? '?connections=yes' : ''));
+        A.download('engineering-board-' + todayString() + '-r' + A.state.revision + '.zip',archive,'application/zip');
+        break;
+      }
       case 'report': return A.report();
       case 'copy-value': return A.copy(d.value);
+      case 'toggle-sha': {
+        const commits = split(val('commits'));
+        const exists = commits.some(c => d.sha.startsWith(c.toLowerCase()));
+        field('commits').value = (exists ? commits.filter(c => !d.sha.startsWith(c.toLowerCase())) :
+          [...commits,d.sha.slice(0,12)]).join(' ');
+        el.textContent = exists ? '关联提交' : '取消关联';
+        dirty = true;
+        break;
+      }
       case 'compare-add': case 'compare-tasks': case 'bind-commit': return A.compareAction(op,d.sha);
       case 'plan-branch': return A.planBranch();
     }
