@@ -278,6 +278,11 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
 .history { margin-top: 14px; }
 .history .event { padding-block: 11px; grid-template-columns: 138px minmax(0,1fr); gap: 10px; }
 .question-text { white-space: pre-line; overflow-wrap: anywhere; }
+.merge-summary { background: var(--pale); padding: 10px 12px; }
+.merge-summary p:last-child { margin-bottom: 0; }
+.conflict { border-top: 1px solid var(--rule); padding-top: 12px; margin-top: 12px; }
+.conflict .props { margin-bottom: 12px; }
+.conflict .note { max-height: 135px; overflow-y: auto; }
 #question .inline { margin-bottom: 14px; }
 #question .inline label { margin-bottom: 0; }
 #question .inline button { min-height: 37px; }

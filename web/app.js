@@ -53,9 +53,11 @@
       case 'refresh':
         await A.load();
         A.render();
-        if (!A.offline) await A.refreshGit(true);
-        if (!A.gitError && !Object.values(A.repos).some(r=>r.stale)) A.toast('已刷新');
-        else A.toast('部分仓库未同步，请在项目管理中检查连接',true);
+        if (A.offline) A.toast('已刷新');
+        else A.refreshGit(true).then(() => {
+          if (!A.gitError && !Object.values(A.repos).some(r=>r.stale)) A.toast('已刷新');
+          else A.toast('部分仓库未同步，请在项目管理中检查连接',true);
+        });
         break;
       case 'backup': return A.openBackup();
       case 'clear': A.filter = A.cleanFilter(); A.render(); break;

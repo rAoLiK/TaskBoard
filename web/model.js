@@ -74,6 +74,7 @@
     return {
       name: clean(data.name, 80, '项目名称', true),
       path, host,
+      guide: clean(data.guide ?? '', 5000, '项目协作约定', false, true),
       base: data.base ? ref(data.base) : ''
     };
   }
@@ -173,6 +174,29 @@
     ensure(action.version === row.version, '此项已被其他窗口或 AI 更新。请保留草稿，刷新后再提交。', 409);
   }
   function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+  // Rebase a human draft onto a newer record without writing or silently resolving disagreements.
+  function reconcile(original, input, latest) {
+    ensure(latest && latest.id === original.id && latest.projectId === original.projectId
+      && latest.created === original.created && !latest.archived, '原任务已归档或被替换，请另存草稿');
+    const merged = {}, conflicts = [], updated = [], kept = [];
+    for (const key of Object.keys(FIELDS)) {
+      if (key === 'owner') continue;
+      const keys = key === 'role' ? ['role','owner'] : [key];
+      const pick = row => Object.fromEntries(keys.map(k => [k, row[k]]));
+      const base = pick(original), local = pick(input), current = pick(latest);
+      if (same(local,current)) Object.assign(merged,local);
+      else if (same(local,base)) {
+        Object.assign(merged,current);
+        updated.push(FIELDS[key]);
+      } else if (same(current,base)) {
+        Object.assign(merged,local);
+        kept.push(FIELDS[key]);
+      } else {
+        conflicts.push({ key, label: FIELDS[key], local, current, base });
+      }
+    }
+    return { merged, conflicts, updated, kept };
+  }
   function changed(before, after) {
     const changes = [];
     if (before.status !== after.status) changes.push(STATUS[before.status] + ' → ' + STATUS[after.status]);
@@ -301,5 +325,5 @@
     append(state, actor, kind, p, t, summary, message, now);
     return state;
   }
-  return { STATUS, ROLE, PRIORITY, FORMAT, MAX_BYTES, BoardError, ensure, blank, ref, project, task, owner, code, validate, apply };
+  return { STATUS, ROLE, PRIORITY, FORMAT, MAX_BYTES, BoardError, ensure, blank, ref, project, task, owner, code, validate, apply, reconcile };
 });

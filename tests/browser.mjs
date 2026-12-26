@@ -177,12 +177,13 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     assert.equal(await page.locator(card).count(),1);
     await act('clear');
   });
-  await expected('其他窗口修改不会覆盖草稿',async()=>{
-    await launch(); await fill('title','窗口甲的草稿');
+  await expected('其他窗口修改不会覆盖草稿，合并无冲突字段并解决同字段分歧',async()=>{
+    await launch(); await fill('title','窗口甲的草稿'); await fill('description','窗口甲保留的补充内容');
     const other = await ctx.newPage();
     await other.goto(url);
     await other.locator(card).click();
     await other.locator('#field-title').fill('窗口乙的标题');
+    await other.locator('#field-priority').selectOption('P0');
     await other.locator('#panel button[type=submit]').click();
     await other.locator('#panel').waitFor({state:'hidden'});
     await other.close();
@@ -190,9 +191,15 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await loc('[data-error]:visible').waitFor();
     assert.match(await text('[data-error]'),/其他窗口/);
     assert.equal(await loc('#field-title').inputValue(),'窗口甲的草稿');
-    await act('reload-task'); await confirm();
+    await act('merge-draft');
+    await loc('#question select[name=title]').selectOption('current');
+    await confirm();
     await page.waitForFunction(()=>document.querySelector('#field-title').value==='窗口乙的标题');
-    await act('close');
+    assert.equal(await loc('#field-priority').inputValue(),'P0');
+    assert.equal(await loc('#field-description').inputValue(),'窗口甲保留的补充内容');
+    assert.notEqual((await current()).description,'窗口甲保留的补充内容');
+    await submit(); await closed();
+    assert.equal((await current()).description,'窗口甲保留的补充内容');
     assert.equal((await current()).title,'窗口乙的标题');
   });
   await expected('导出、备份预览、恢复与历史记录',async()=>{
