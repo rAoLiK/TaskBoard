@@ -1,0 +1,209 @@
+/* A small transport adapter keeps file-mode exports compatible with the local service. */
+(function () {
+  'use strict';
+  const C = window.BoardCore;
+  const $ = (s, root = document) => root.querySelector(s);
+  const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
+  const h = value => String(value ?? '').replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const option = (value, label, selected) => `<option value="${h(value)}"${String(value) === String(selected) ? ' selected' : ''}>${h(label)}</option>`;
+  const options = (obj, selected) => Object.entries(obj).map(([v, name]) => option(v, name, selected)).join('');
+  const optList = (arr, selected) => arr.map(name => option(name, name, selected)).join('');
+  const zero = n => String(n).padStart(2, '0');
+  const today = (now = new Date()) => [now.getFullYear(), zero(now.getMonth() + 1), zero(now.getDate())].join('-');
+  function date(value, mode = 'short') {
+    if (!value) return '—';
+    const dt = new Date(value);
+    const day = today(dt);
+    const time = zero(dt.getHours()) + ':' + zero(dt.getMinutes());
+    if (mode === 'time') return time;
+    if (mode === 'full') return day + ' ' + time;
+    if (mode === 'day') return day;
+    return day === today() ? time : day.slice(5);
+  }
+  const offline = location.protocol === 'file:';
+  const key = 'engineering-board:offline:v1';
+  const cleanFilter = () => ({ q: '', branch: '', role: '', priority: '', blocked: false, archived: false, status: '' });
+  const A = window.Board = {
+    C, $, $$, h, option, options, optList, date, today, offline, cleanFilter,
+    state: C.blank(), repos: {}, profiles: [], info: {}, view: 'board', mode: 'status',
+    pid: 0, filter: cleanFilter(), gitQuery: '', remoteRefs: false, logQuery: '', logKind: '',
+    sort: 'priority', syncing: false, online: true, drag: null, connected: '', gitError: '',
+    activeProjects: () => A.state.projects.filter(p => !p.archived),
+    project: id => A.state.projects.find(p => p.id === Number(id)),
+    task: id => A.state.tasks.find(t => t.id === Number(id)),
+    repo: id => A.repos[id],
+    scoped: () => A.activeProjects().filter(p => !A.pid || p.id === A.pid),
+    branchNames: id => {
+      const tasks = A.state.tasks.filter(t => t.projectId === Number(id) && !t.archived);
+      return [...new Set([...(A.repo(id)?.branches || []).map(b => b.name), ...tasks.flatMap(t => t.branches)])];
+    },
+    branch: (id, name) => A.repo(id)?.branches?.find(b => b.name === name),
+    storage: key
+  };
+
+  let toastTimer;
+  A.toast = (text, error = false) => {
+    const node = $('#toast');
+    node.textContent = text;
+    node.className = error ? 'error' : '';
+    node.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { node.hidden = true; }, error ? 6200 : 2800);
+  };
+  A.error = err => {
+    const message = err.message || String(err);
+    const target = $('#panel[open] [data-error]');
+    if (target) {
+      target.hidden = false;
+      target.textContent = message;
+      target.focus({ preventScroll: true });
+    } else A.toast(message, true);
+  };
+  A.download = (filename, content, mime = 'text/plain') => {
+    const a = document.createElement('a');
+    const blob = new Blob([content], { type: mime + ';charset=utf-8' });
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  A.copy = async (value, message = '已复制') => {
+    try { await navigator.clipboard.writeText(value); }
+    catch {
+      const el = document.createElement('textarea');
+      el.value = value;
+      el.className = 'clipboard';
+      ($('#panel[open]') || document.body).append(el);
+      el.select();
+      let success = false;
+      try { success = document.execCommand('copy'); } finally { el.remove(); }
+      if (!success) throw new Error('浏览器未允许复制，请选中文本后手动复制');
+    }
+    A.toast(message);
+    const label = $('#panel[open] [data-copied]');
+    if (label) { label.textContent = message; setTimeout(() => { label.textContent = ''; }, 2500); }
+  };
+
+  let token = '';
+  async function request(url, data, timeout = 65000) {
+    const headers = token ? { 'X-Board-Token': token } : {};
+    if (data) headers['Content-Type'] = 'application/json';
+    let res;
+    try {
+      res = await fetch('/api/' + url, {
+        method: data ? 'POST' : 'GET', headers, cache: 'no-store', body: data ? JSON.stringify(data) : undefined,
+        signal: AbortSignal.timeout(timeout)
+      });
+    } catch (error) {
+      if (error.name === 'TimeoutError') throw new Error('请求超时，请刷新确认操作结果');
+      throw new Error('本地服务未连接，请运行“启动看板.cmd”后刷新');
+    }
+    const value = await res.json();
+    if (!res.ok) throw new C.BoardError(value.error || '请求失败', res.status);
+    return value;
+  }
+  A.request = request;
+
+  function readFileState() {
+    const raw = localStorage.getItem(key);
+    return raw ? C.validate(JSON.parse(raw)) : C.blank();
+  }
+  A.bootstrap = async () => {
+    if (offline) {
+      A.state = readFileState();
+      if (!A.state.revision) {
+        try {
+          const res = await fetch('http://127.0.0.1:4178/api/ping', { signal: AbortSignal.timeout(850), redirect: 'error' });
+          if ((await res.json()).service === 'engineering-board') {
+            location.replace('http://127.0.0.1:4178/' + location.hash);
+            return false;
+          }
+        } catch { /* The HTML file can also work independently. */ }
+      }
+    } else {
+      await A.load();
+      const cached = await request('cache').catch(() => null);
+      if (cached) A.repos = cached.repos;
+    }
+    return true;
+  };
+  A.load = async () => {
+    if (offline) A.state = readFileState();
+    else {
+      const { state, token: fresh, profiles, ...info } = await request('state');
+      if (state.revision >= A.state.revision || !token || token !== fresh) A.state = state;
+      A.profiles = profiles;
+      token = fresh;
+      A.info = info;
+      A.online = true;
+    }
+    if (A.pid && !A.activeProjects().some(p => p.id === A.pid)) A.pid = 0;
+  };
+  A.save = async (action, endpoint = 'action') => {
+    if (offline) {
+      C.ensure(endpoint === 'action' && action.type !== 'git.branch', '此项需要本地服务');
+      const current = readFileState();
+      const state = C.apply(current, action);
+      try {
+        if (action.type === 'restore' && current.revision) localStorage.setItem(key + ':backup', JSON.stringify(current));
+        localStorage.setItem(key, JSON.stringify(state));
+      } catch {
+        throw new Error('浏览器空间不足，请先导出备份，再使用本地服务');
+      }
+      A.state = state;
+    } else {
+      const { state } = await request(endpoint, action);
+      if (state.revision >= A.state.revision) A.state = state;
+      A.online = true;
+    }
+    return A.state.events.at(-1);
+  };
+
+  let syncId = 0;
+  A.refreshGit = async (force = false) => {
+    if (offline || (A.syncing && !force)) return;
+    const id = ++syncId;
+    A.syncing = true;
+    A.syncLabel();
+    try {
+      const data = await request('git' + (force ? '?refresh=1' : ''));
+      if (id !== syncId) return;
+      A.repos = data.repos;
+      A.connected = data.time;
+      A.gitError = '';
+    } catch (e) {
+      A.gitError = e.message;
+      for (const repo of Object.values(A.repos)) repo.stale = true;
+      if (force) A.error(e);
+    } finally {
+      if (syncId === id) {
+        A.syncing = false;
+        A.syncLabel();
+        A.refreshView?.();
+      }
+    }
+  };
+  A.poll = async () => {
+    if (offline || document.hidden || A.drag) return;
+    try {
+      const { revision } = await request('revision', null, 6000);
+      if (revision !== A.state.revision || !A.online) {
+        const old = A.state.projects;
+        await A.load();
+        A.refreshView();
+        if (JSON.stringify(old) !== JSON.stringify(A.state.projects)) A.refreshGit(true);
+        A.markStale?.();
+      }
+      A.online = true;
+    } catch (error) {
+      A.online = false;
+      if (error.status === 403) {
+        try { await A.load(); A.refreshView(); A.refreshGit(); } catch {}
+      }
+    }
+    A.syncLabel();
+  };
+})();

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>工程看板</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="web/style.css">
+  <script defer src="web/model.js"></script>
+  <script defer src="web/handoff.js"></script>
+  <script defer src="web/api.js"></script>
+  <script defer src="web/views.js"></script>
+  <script defer src="web/dialogs.js"></script>
+  <script defer src="web/app.js"></script>
+</head>
+<body>
+  <header class="mast">
+    <div class="bar frame">
+      <h1>工程看板</h1>
+      <nav aria-label="主要视图">
+        <button type="button" data-do="navigate" data-view="board">任务看板</button>
+        <button type="button" data-do="navigate" data-view="git">Git 分支</button>
+        <button type="button" data-do="navigate" data-view="log">协作记录</button>
+        <button type="button" data-do="navigate" data-view="projects">项目管理</button>
+      </nav>
+      <div class="system">
+        <span id="sync" aria-live="polite"></span>
+        <button class="link" data-do="refresh" id="refresh">刷新</button>
+        <button class="link" data-do="backup">备份与迁移</button>
+      </div>
+    </div>
+  </header>
+  <main class="frame" id="main">
+    <noscript>需要在浏览器中启用 JavaScript。</noscript>
+  </main>
+  <dialog id="panel" aria-labelledby="dialog-title"></dialog>
+  <dialog id="question" aria-labelledby="question-title"></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

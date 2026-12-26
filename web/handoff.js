@@ -11,18 +11,21 @@
     const repo = options.repo;
     const branch = task.branches[0];
     const worktree = repo?.branches?.find(b => b.name === branch)?.worktree;
+    const tree = repo?.worktrees?.find(w => w.branch === branch && branch);
     const lines = [
       '# ' + core.code(task.id) + '  ' + task.title,
       '', '项目　' + p.name,
       '状态　' + core.STATUS[task.status] + ' / ' + task.priority + ' / ' + core.owner(task)
     ];
     const add = (title, text) => { if (text) lines.push('', '## ' + title, '', text); };
+    if (p.host) lines.push('SSH 连接　' + p.host + (options.target ? '（' + options.target + '）' : ''));
     if (p.path) lines.push('项目目录　' + (repo?.root || p.path));
     if (branch) lines.push('开发分支　' + branch);
     if (task.branches.length > 1) lines.push('其他关联分支　' + task.branches.slice(1).join('、'));
-    if (worktree) lines.push('分支工作树　' + worktree);
+    if (worktree) lines.push('目标工作树　' + worktree + (tree ? '，' + tree.oid.slice(0, 10) + '，' + (tree.dirty ?? '未知') + ' 项变更' : ''));
     if (repo?.kind === 'repo') {
-      lines.push('当前检出　' + (repo.head || '分离 HEAD') + '  ' + repo.oid.slice(0, 10)
+      if (repo.stale) lines.push('以下为缓存，请先核对服务器现状。');
+      lines.push('主工作树　' + (repo.head || '分离 HEAD') + '  ' + repo.oid.slice(0, 10)
         + '，工作区有 ' + repo.dirty + ' 项变更');
       if (repo.base) lines.push('比较基线　' + repo.base);
     } else if (p.base) lines.push('比较基线　' + p.base);
@@ -36,7 +39,7 @@
     const events = state.events.filter(e => e.taskId === task.id);
     add('最近协作记录', events.slice(-8).map(e => '- ' + iso(e.time) + '  ' + e.actor + '  ' + e.summary
       + (e.note && e.note !== task.result ? '\n  ' + e.note.replaceAll('\n', '\n  ') : '')).join('\n'));
-    if (options.cli) {
+    if (options.cli && !options.remoteReply) {
       const prefix = 'node ' + quote(options.cli);
       const commands = [];
       if (options.dataDir && !options.defaultData) {
@@ -51,6 +54,13 @@
       }
       commands.push('', '请将示例文字替换为实际结果。有对应提交时附加 --commit 和提交号，等待人工验收。');
       add('在本机回填', commands.join('\n'));
+    }
+    if (options.remoteReply && !task.archived && task.status !== 'done') {
+      add('交付格式', [
+        '先核对目标分支及工作树，保留已有改动。请按实际情况填入下列 JSON，交回看板确认。',
+        'passed 为已有证据的验收项序号，从 1 开始。commits 只填实际提交号。遇到阻塞时填写 blocked。',
+        '', JSON.stringify(replyTemplate(task), null, 2)
+      ].join('\n'));
     }
     return lines.join('\n') + '\n';
   }
@@ -73,5 +83,24 @@
     }
     return lines.join('\n');
   }
-  return { details, report, quote };
+  function replyTemplate(t) {
+    return { task: t.id, project: t.projectId, version: t.version, result: '', commits: [], artifacts: '', passed: [], blocked: '' };
+  }
+  function parseReply(task, raw) {
+    let data;
+    try { data = JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, '')); }
+    catch { throw new core.BoardError('请粘贴完整的 JSON 对象'); }
+    core.ensure(data && data.task === task.id && data.project === task.projectId, '回填的任务或项目编号不匹配');
+    core.ensure(data.version === task.version, '任务版本已变化，请先核对最新记录与回填内容', 409);
+    core.ensure(typeof data.result === 'string' && data.result.trim(), '缺少交付结果');
+    const passed = data.passed || [];
+    core.ensure(Array.isArray(passed) && passed.every(n => Number.isInteger(n) && n > 0 && n <= task.checks.length), '验收项编号无效');
+    core.ensure(Array.isArray(data.commits || []) && (data.commits || []).every(s => typeof s === 'string' && /^[a-fA-F0-9]{4,64}$/.test(s)), '提交号无效');
+    core.ensure(typeof (data.artifacts ?? '') === 'string' && typeof (data.blocked ?? '') === 'string', '产物或阻塞原因格式无效');
+    return { result: data.result, artifacts: data.artifacts || task.artifacts,
+      commits: [...new Set([...task.commits,...(data.commits || [])])],
+      checks: task.checks.map((c,i) => ({ ...c, done: c.done || passed.includes(i + 1) })),
+      blocked: data.blocked || '', status: data.blocked ? 'doing' : 'review' };
+  }
+  return { details, report, quote, replyTemplate, parseReply };
 });
