@@ -3,11 +3,16 @@
   "version": "1.0.0",
   "description": "本地工程协作看板，支持 Git 多分支、AI 交接和人工验收。",
   "private": true,
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node board.mjs serve",
     "open": "node board.mjs open",
     "test": "node --test tests/*.test.mjs",
     "test:ui": "node tests/browser.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.62.1"
   }
 }
