@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node board.mjs serve",
     "open": "node board.mjs open",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test",
     "test:ui": "node tests/browser.mjs"
   },
   "devDependencies": {

@@ -101,6 +101,7 @@
       if (error.name === 'TimeoutError') throw new Error('请求超时，请刷新确认操作结果');
       throw new Error('本地服务未连接，请运行“启动看板.cmd”后刷新');
     }
+    if (res.ok && res.headers.get('Content-Type') === 'application/zip') return res.blob();
     const value = await res.json();
     if (!res.ok) throw new C.BoardError(value.error || '请求失败', res.status);
     return value;
@@ -117,7 +118,11 @@
       if (!A.state.revision) {
         try {
           const res = await fetch('http://127.0.0.1:4178/api/ping', { signal: AbortSignal.timeout(850), redirect: 'error' });
-          if ((await res.json()).service === 'engineering-board') {
+          const ping = await res.json();
+          const self = new URL(location.pathname, 'file:///').href.toLowerCase();
+          const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(self));
+          const identity = Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2,'0')).join('');
+          if (ping.service === 'engineering-board' && ping.fileIdentity === identity) {
             location.replace('http://127.0.0.1:4178/' + location.hash);
             return false;
           }

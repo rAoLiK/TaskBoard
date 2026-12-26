@@ -10,6 +10,18 @@ const { apply, blank, ref, validate } = core;
 const starting = () => apply(blank(), { type: 'project.add', data: { name: '测试', base: 'main' } });
 const add = title => ({ type: 'task.add', projectId: 1, data: { title } });
 const task = () => apply(starting(), add('测试多分支'));
+test('三方草稿合并保持责任方和负责人一致，禁止合入已归档任务',()=>{
+  const s = task();
+  const base = s.tasks[0];
+  const local = { ...base, role:'ai', owner:'Codex', title:'甲版', branches:['main'] };
+  const latest = { ...base, role:'human', owner:'人', title:'乙版', result:'新结果', version:2 };
+  const merge = core.reconcile(base,local,latest);
+  assert.deepEqual(merge.conflicts.map(c=>c.key),['title','role']);
+  assert.deepEqual(merge.conflicts[1].local,{role:'ai',owner:'Codex'});
+  assert.deepEqual(merge.merged.branches,['main']);
+  assert.equal(merge.merged.result,'新结果');
+  assert.throws(()=>core.reconcile(base,local,{...latest,archived:true}),/归档/);
+});
 async function storeFor(t) {
   const dir = await mkdtemp(join(tmpdir(), 'board-store-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

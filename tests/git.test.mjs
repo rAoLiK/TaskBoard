@@ -1,9 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scratch } from './fixture.mjs';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import T from '../web/handoff.js';
 import { writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { inspect, compare, createBranch, localPath, portablePath } from '../lib/git.mjs';
+
+test('服务器分支命令可在一次性仓库建立分支和独立工作树，支持空格、中文与单引号', async t => {
+  const { parent, path, git } = await scratch(t);
+  const windows = process.platform === 'win32';
+  const bash = windows ? join(process.env.ProgramFiles || 'C:\\Program Files','Git','bin','bash.exe') : '/bin/bash';
+  if (!existsSync(bash)) return t.skip('该环境未安装 Bash');
+  const unix = p => windows ? p.replace(/^([A-Z]):/i, (_,d) => '/' + d.toLowerCase()).replaceAll('\\','/') : p;
+  // MSYS does not translate /c/... path arguments after an option terminator.
+  // Normalize positional paths in the Windows test adapter before invoking native Git.
+  const nativeGit = windows ? [
+    'git() {',
+    '  local arg args=()',
+    '  for arg in "$@"; do',
+    '    if [[ "$arg" == /* ]]; then arg="$(cygpath -m "$arg")" || return 1; fi',
+    '    args+=("$arg")',
+    '  done',
+    '  command git "${args[@]}"',
+    '}',''
+  ].join('\n') : '';
+  const command = line => execFileSync(bash,['--noprofile','--norc','-c',nativeGit+line],
+    { windowsHide:true,encoding:'utf8',stdio:'pipe' });
+  await writeFile(join(path,'file.txt'),'initial');
+  git('add','.'); git('commit','-qm','Initial');
+  const hash = git('rev-parse','HEAD');
+  const branch = "exp/owner's-路径";
+  command(T.branchCommand(unix(path),hash,branch));
+  assert.equal(git('rev-parse',branch),hash);
+  const dir = join(parent,"Worktree 'RTL' 测试");
+  command(T.branchCommand(unix(path),hash,'exp/rtl',unix(dir)));
+  assert.equal(git('-C',dir,'branch','--show-current'),'exp/rtl');
+  assert.equal(git('branch','--show-current'),'main');
+  assert.equal(await readFile(join(dir,'file.txt'),'utf8'),'initial');
+  assert.throws(()=>T.branchCommand(unix(path),hash,'feature/test','relative/path'),/绝对路径/);
+});
 
 test('识别普通目录、空仓库与无效路径', async t => {
   const { project, parent } = await scratch(t);

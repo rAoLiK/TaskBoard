@@ -89,6 +89,15 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     assert.equal((await current()).checks.length,2);
     assert.equal(await page.locator('demo').count(),0);
     assert.ok((await text(card)).includes('<demo>'));
+    await launch(); await tab('git'); await loc('.compare-summary').waitFor();
+    assert.match(await text('.commit-list'),/RTL update/);
+    await act('toggle-sha'); await tab('delivery');
+    assert.ok(git('rev-parse','feat/rtl').startsWith(await loc('#field-commits').inputValue()));
+    await submit(); await closed();
+    assert.equal((await current()).commits[0].length,12);
+    await launch(); await tab('git'); await loc('.compare-summary').waitFor();
+    await act('toggle-sha'); await submit(); await closed();
+    assert.equal((await current()).commits.length,0);
   });
   await expected('搜索、筛选、拖动变更状态、跨分支移动',async()=>{
     await loc('#task-q').fill('无此内容');
@@ -168,12 +177,13 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     assert.equal(await page.locator(card).count(),1);
     await act('clear');
   });
-  await expected('其他窗口修改不会覆盖草稿',async()=>{
-    await launch(); await fill('title','窗口甲的草稿');
+  await expected('其他窗口修改不会覆盖草稿，合并无冲突字段并解决同字段分歧',async()=>{
+    await launch(); await fill('title','窗口甲的草稿'); await fill('description','窗口甲保留的补充内容');
     const other = await ctx.newPage();
     await other.goto(url);
     await other.locator(card).click();
     await other.locator('#field-title').fill('窗口乙的标题');
+    await other.locator('#field-priority').selectOption('P0');
     await other.locator('#panel button[type=submit]').click();
     await other.locator('#panel').waitFor({state:'hidden'});
     await other.close();
@@ -181,9 +191,15 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await loc('[data-error]:visible').waitFor();
     assert.match(await text('[data-error]'),/其他窗口/);
     assert.equal(await loc('#field-title').inputValue(),'窗口甲的草稿');
-    await act('reload-task'); await confirm();
+    await act('merge-draft');
+    await loc('#question select[name=title]').selectOption('current');
+    await confirm();
     await page.waitForFunction(()=>document.querySelector('#field-title').value==='窗口乙的标题');
-    await act('close');
+    assert.equal(await loc('#field-priority').inputValue(),'P0');
+    assert.equal(await loc('#field-description').inputValue(),'窗口甲保留的补充内容');
+    assert.notEqual((await current()).description,'窗口甲保留的补充内容');
+    await submit(); await closed();
+    assert.equal((await current()).description,'窗口甲保留的补充内容');
     assert.equal((await current()).title,'窗口乙的标题');
   });
   await expected('导出、备份预览、恢复与历史记录',async()=>{
@@ -194,6 +210,11 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await (await download).saveAs(file);
     const saved = JSON.parse(await readFile(file,'utf8'));
     assert.deepEqual(saved.tasks,(await store.read()).tasks);
+    const zip = page.waitForEvent('download');
+    await act('pack');
+    const archive = join(parent,'portable.zip');
+    await (await zip).saveAs(archive);
+    assert.equal((await readFile(archive)).readUInt32LE(0),0x04034b50);
     await act('close');
     await act('add-task'); await fill('title','临时任务'); await submit(); await closed();
     assert.equal((await store.read()).tasks.length,2);

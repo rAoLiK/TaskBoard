@@ -4,33 +4,37 @@
   else root.BoardText = factory(root.BoardCore);
 })(globalThis, function (core) {
   'use strict';
-  const quote = value => "'" + String(value).replaceAll("'", "''") + "'";
+  const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
   const iso = value => new Date(value).toLocaleString('zh-CN', { hour12: false });
   function details(state, task, options = {}) {
     const p = core.project(state, task.projectId);
     const repo = options.repo;
     const branch = task.branches[0];
-    const worktree = repo?.branches?.find(b => b.name === branch)?.worktree;
+    const ref = repo?.branches?.find(b => b.name === branch);
+    const worktree = ref?.worktree;
     const tree = repo?.worktrees?.find(w => w.branch === branch && branch);
     const lines = [
-      '# ' + core.code(task.id) + '  ' + task.title,
+      '# 任务 ' + core.code(task.id) + '  ' + task.title,
       '', '项目　' + p.name,
       '状态　' + core.STATUS[task.status] + ' / ' + task.priority + ' / ' + core.owner(task)
     ];
     const add = (title, text) => { if (text) lines.push('', '## ' + title, '', text); };
     if (p.host) lines.push('SSH 连接　' + p.host + (options.target ? '（' + options.target + '）' : ''));
     if (p.path) lines.push('项目目录　' + (repo?.root || p.path));
-    if (branch) lines.push('开发分支　' + branch);
+    if (repo?.stale) lines.push('Git 信息来自缓存，请先核对服务器现状。');
+    if (branch) lines.push('开发分支　' + branch + (ref?.hash ? ' @ ' + ref.hash.slice(0,12) : ''));
     if (task.branches.length > 1) lines.push('其他关联分支　' + task.branches.slice(1).join('、'));
     if (worktree) lines.push('目标工作树　' + worktree + (tree ? '，' + tree.oid.slice(0, 10) + '，' + (tree.dirty ?? '未知') + ' 项变更' : ''));
     if (repo?.kind === 'repo') {
-      if (repo.stale) lines.push('以下为缓存，请先核对服务器现状。');
+      if (branch && !ref) lines.push('该引用尚未在仓库中找到，请确认分支名和起点。');
+      else if (branch && !worktree) lines.push('目标尚无独立工作树，请先确认工作目录。');
       lines.push('主工作树　' + (repo.head || '分离 HEAD') + '  ' + repo.oid.slice(0, 10)
         + '，工作区有 ' + repo.dirty + ' 项变更');
       if (repo.base) lines.push('比较基线　' + repo.base);
     } else if (p.base) lines.push('比较基线　' + p.base);
     if (task.due) lines.push('截止日期　' + task.due);
     add('阻塞原因', task.blocked);
+    add('项目协作约定', p.guide);
     add('任务说明', task.description);
     add('验收项', task.checks.map(item => '- [' + (item.done ? 'x' : ' ') + '] ' + item.text).join('\n'));
     add('交付结果', task.result);
@@ -40,17 +44,20 @@
     add('最近协作记录', events.slice(-8).map(e => '- ' + iso(e.time) + '  ' + e.actor + '  ' + e.summary
       + (e.note && e.note !== task.result ? '\n  ' + e.note.replaceAll('\n', '\n  ') : '')).join('\n'));
     if (options.cli && !options.remoteReply) {
-      const prefix = 'node ' + quote(options.cli);
+      const shellQuote = /^[A-Za-z]:[\\/]/.test(options.cli) ?
+        value => "'" + String(value).replaceAll("'", "''") + "'" : quote;
+      const agent = task.role === 'ai' && task.owner ? ' --as ' + shellQuote(task.owner) : '';
+      const prefix = 'node ' + shellQuote(options.cli);
       const commands = [];
       if (options.dataDir && !options.defaultData) {
         commands.push('请将 BOARD_DATA 环境变量设为 ' + options.dataDir + '。');
       }
       commands.push('先核对任务版本、目标分支和已有改动。保留他人工作，遇到阻塞请在看板说明。');
       commands.push('', prefix + ' show ' + task.id);
-      if (task.status === 'todo' && !task.blocked) commands.push(prefix + ' take ' + task.id + ' --as Codex --version ' + task.version);
-      commands.push(prefix + ' note ' + task.id + ' --text ' + quote('进展或需要确认的问题'));
+      if (task.status === 'todo' && !task.blocked) commands.push(prefix + ' take ' + task.id + agent + ' --version ' + task.version);
+      commands.push(prefix + ' note ' + task.id + agent + ' --text ' + shellQuote('进展或需要确认的问题'));
       if (task.status !== 'done') {
-        commands.push(prefix + ' submit ' + task.id + ' --result ' + quote('改动、验证命令、结果及剩余风险'));
+        commands.push(prefix + ' submit ' + task.id + agent + ' --result ' + shellQuote('改动、验证命令、结果及剩余风险'));
       }
       commands.push('', '请将示例文字替换为实际结果。有对应提交时附加 --commit 和提交号，等待人工验收。');
       add('在本机回填', commands.join('\n'));
@@ -102,5 +109,13 @@
       checks: task.checks.map((c,i) => ({ ...c, done: c.done || passed.includes(i + 1) })),
       blocked: data.blocked || '', status: data.blocked ? 'doing' : 'review' };
   }
-  return { details, report, quote, replyTemplate, parseReply };
+  function branchCommand(path, hash, name, dir = '') {
+    core.ensure(/^[a-f0-9]{40,64}$/.test(hash), '请核对起点提交');
+    core.ensure(/^\/[^/]/.test(path) && !/[\n\r\0]/.test(path), '请使用绝对路径');
+    core.ensure(!dir || (/^\/[^/]/.test(dir) && !/[\n\r\0]/.test(dir)), '工作树请使用绝对路径');
+    const ref = quote(core.ref(name));
+    const action = dir ? ' worktree add -b ' + ref + ' -- ' + quote(dir) : ' branch --no-track -- ' + ref;
+    return 'git -C ' + quote(path) + action + ' ' + quote(hash);
+  }
+  return { details, report, quote, replyTemplate, parseReply, branchCommand };
 });
