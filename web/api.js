@@ -118,7 +118,11 @@
       if (!A.state.revision) {
         try {
           const res = await fetch('http://127.0.0.1:4178/api/ping', { signal: AbortSignal.timeout(850), redirect: 'error' });
-          if ((await res.json()).service === 'engineering-board') {
+          const ping = await res.json();
+          const self = new URL(location.pathname, 'file:///').href.toLowerCase();
+          const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(self));
+          const identity = Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2,'0')).join('');
+          if (ping.service === 'engineering-board' && ping.fileIdentity === identity) {
             location.replace('http://127.0.0.1:4178/' + location.hash);
             return false;
           }

@@ -4,7 +4,7 @@
   else root.BoardText = factory(root.BoardCore);
 })(globalThis, function (core) {
   'use strict';
-  const quote = value => "'" + String(value).replaceAll("'", "''") + "'";
+  const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
   const iso = value => new Date(value).toLocaleString('zh-CN', { hour12: false });
   function details(state, task, options = {}) {
     const p = core.project(state, task.projectId);
@@ -109,5 +109,13 @@
       checks: task.checks.map((c,i) => ({ ...c, done: c.done || passed.includes(i + 1) })),
       blocked: data.blocked || '', status: data.blocked ? 'doing' : 'review' };
   }
-  return { details, report, quote, replyTemplate, parseReply };
+  function branchCommand(path, hash, name, dir = '') {
+    core.ensure(/^[a-f0-9]{40,64}$/.test(hash), '请核对起点提交');
+    core.ensure(/^\/[^/]/.test(path) && !/[\n\r\0]/.test(path), '请使用绝对路径');
+    core.ensure(!dir || (/^\/[^/]/.test(dir) && !/[\n\r\0]/.test(dir)), '工作树请使用绝对路径');
+    const ref = quote(core.ref(name));
+    const action = dir ? ' worktree add -b ' + ref + ' -- ' + quote(dir) : ' branch --no-track -- ' + ref;
+    return 'git -C ' + quote(path) + action + ' ' + quote(hash);
+  }
+  return { details, report, quote, replyTemplate, parseReply, branchCommand };
 });

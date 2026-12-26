@@ -276,7 +276,7 @@
     const rows = A.state.projects.slice().sort((a,b) => Number(a.archived) - Number(b.archived));
     const conns = A.profiles;
     return `<div class="pagehead"><h2 class="title">项目管理</h2>
-        <div class="actions"><button data-do="backup">备份与迁移</button><button class="primary" data-do="new-project">添加项目</button></div></div>
+        <div class="actions"><button class="primary" data-do="new-project">添加项目</button></div></div>
         <div class="scroll"><table class="project-table"><thead><tr>
         <th>项目</th><th>位置</th><th>比较基线</th><th>Git 状态</th><th>未完成 / 全部</th><th>操作</th></tr></thead><tbody>
         ${rows.map(p => {

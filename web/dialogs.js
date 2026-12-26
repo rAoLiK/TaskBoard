@@ -694,7 +694,8 @@
     const source = r.head || r.base;
     const tasks = projectTasks(p,true);
     open({ type:'narrow', title:h(p.name) + (remote ? '　生成分支命令' : '　新建本地分支'),
-      body: `<label>从分支${select('source',optList(names,source),'class="mono"')}</label>
+      body: `${r.stale ? '<p class="notice">当前起点来自缓存，执行命令前请核对服务器提交。</p>' : ''}
+        <label>从分支${select('source',optList(names,source),'class="mono"')}</label>
         <label>新分支名${input('name','','placeholder="feat/..." class="mono" maxlength="512" required autofocus')}</label>
         <label>关联任务${select('task',option('', '不关联') + tasks.map(t => taskOption(t)).join(''))}</label>
         ${remote ? `<label>独立工作树路径（可选）${input('worktree','','placeholder="/home/user/work/project-feature" class="mono"')}</label>
@@ -708,6 +709,7 @@
         if (remote) {
           const command = formatCommand(b,name);
           await A.copy(command,'分支命令已复制');
+          dirty = false;
           return;
         }
         if (!await A.ask('确认创建本地分支？', p.name + '　' + b.name + ' @ ' + b.hash.slice(0, 8) + ' → ' + name,'创建')) return;
@@ -727,11 +729,7 @@
       return { b, name, t:task(val('task')) };
     }
     function formatCommand(b,name) {
-      const dir = val('worktree');
-      C.ensure(!dir || /^\/[^/]/.test(dir), '工作树请使用绝对路径');
-      const start = 'git -C ' + T.quote(p.path);
-      return start + (dir ? ' worktree add -b ' + T.quote(name) + ' -- ' + T.quote(dir) :
-        ' branch --no-track -- ' + T.quote(name)) + ' ' + T.quote(b.hash);
+      return T.branchCommand(p.path,b.hash,name,val('worktree'));
     }
     if (remote) {
       const update = () => {
