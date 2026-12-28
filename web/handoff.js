@@ -21,6 +21,7 @@
     const add = (title, text) => { if (text) lines.push('', '## ' + title, '', text); };
     if (p.host) lines.push('SSH 连接　' + p.host + (options.target ? '（' + options.target + '）' : ''));
     if (p.path) lines.push('项目目录　' + (repo?.root || p.path));
+    if (p.taskHead) lines.push('工程任务　board/tasks:tasks.jsonl　id=' + task.repoId + '　上次读取 ' + p.taskHead.slice(0, 10));
     if (repo?.stale) lines.push('Git 信息来自缓存，请先核对服务器现状。');
     if (branch) lines.push('开发分支　' + branch + (ref?.hash ? ' @ ' + ref.hash.slice(0,12) : ''));
     if (task.branches.length > 1) lines.push('其他关联分支　' + task.branches.slice(1).join('、'));
@@ -43,7 +44,14 @@
     const events = state.events.filter(e => e.taskId === task.id);
     add('最近协作记录', events.slice(-8).map(e => '- ' + iso(e.time) + '  ' + e.actor + '  ' + e.summary
       + (e.note && e.note !== task.result ? '\n  ' + e.note.replaceAll('\n', '\n  ') : '')).join('\n'));
-    if (options.cli && !options.remoteReply) {
+    if (options.inProject && p.taskHead) {
+      add('工程内交接', [
+        '先执行 git show board/tasks:tasks.jsonl，核对工程任务 id=' + task.repoId + '、目标分支及工作树。以工程最新记录为准。',
+        '按 AGENTS.md 更新该行。开始时记录 doing 与负责人，遇阻填写 blocked，交付时填写 review、result 和实际 commits。',
+        '保留他人改动，只在本地提交任务，等待人工验收。禁止推送。'
+      ].join('\n'));
+    }
+    if (options.cli && !options.remoteReply && !options.inProject) {
       const shellQuote = /^[A-Za-z]:[\\/]/.test(options.cli) ?
         value => "'" + String(value).replaceAll("'", "''") + "'" : quote;
       const agent = task.role === 'ai' && task.owner ? ' --as ' + shellQuote(task.owner) : '';

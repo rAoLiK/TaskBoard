@@ -105,6 +105,9 @@
     ensure(fields.status !== 'done' || !fields.blocked, '请先解除阻塞，再完成任务');
     return fields;
   }
+  function sourceFields(data) {
+    return { repoId: number(data.repoId), note: clean(data.note ?? '', 20000, '交接备注', false, true) };
+  }
   function blank() {
     return {
       format: FORMAT, schema: 1, revision: 0, nextProject: 1, nextTask: 1,
@@ -136,10 +139,15 @@
     state.revision = number(data.revision, true);
     state.nextProject = number(data.nextProject);
     state.nextTask = number(data.nextTask);
-    const projects = new Set(), names = new Set(), tasks = new Map();
+    const projects = new Set(), names = new Set(), tasks = new Map(), sources = new Map();
     state.projects = list(data.projects, 5000, '项目', row => {
       object(row);
       const p = { ...validateMeta(row), ...projectFields(row) };
+      if (row.taskHead !== undefined) {
+        ensure(typeof row.taskHead === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(row.taskHead) && p.path, '工程任务版本无效');
+        p.taskHead = row.taskHead;
+        sources.set(p.id, new Set());
+      }
       ensure(!projects.has(p.id) && p.id < state.nextProject && !names.has(p.name.toLowerCase()), '项目编号或名称重复，或计数器无效');
       projects.add(p.id);
       names.add(p.name.toLowerCase());
@@ -148,6 +156,12 @@
     state.tasks = list(data.tasks, 100000, '任务', row => {
       object(row);
       const t = { ...validateMeta(row), projectId: number(row.projectId), ...taskFields(row) };
+      if (sources.has(t.projectId)) {
+        Object.assign(t, sourceFields(row));
+        const ids = sources.get(t.projectId);
+        ensure(!ids.has(t.repoId), '工程内任务编号重复');
+        ids.add(t.repoId);
+      }
       ensure(!tasks.has(t.id) && t.id < state.nextTask && projects.has(t.projectId), '任务编号重复、计数器无效或缺少所属项目');
       tasks.set(t.id, t.projectId);
       return t;
@@ -250,6 +264,7 @@
           summary = p.archived ? '归档项目' : '恢复项目';
         } else {
           Object.assign(p, projectFields({ ...old, ...object(action.data) }));
+          ensure(!p.taskHead || p.path, '已接入工程任务，请保留 Git 路径');
           summary = '更新项目设置';
         }
         state.projects[state.projects.indexOf(old)] = p;
@@ -277,6 +292,11 @@
       ensure(!p.archived, '请先恢复项目');
       ensure(state.tasks.length < 100000, '任务数量超出上限');
       t = { ...meta, id: state.nextTask++, projectId: p.id, ...taskFields(action.data) };
+      if (p.taskHead) {
+        t.repoId = state.tasks.reduce((n, other) => other.projectId === p.id ? Math.max(n, other.repoId) : n, 0) + 1;
+        number(t.repoId);
+        t.note = '';
+      }
       state.tasks.push(t);
       summary = '新建任务';
     } else {
@@ -321,9 +341,11 @@
       }
       state.tasks[state.tasks.indexOf(old)] = t;
     }
+    if (t && p.taskHead && note) t.note = note;
     const message = note || (kind === 'task.submit' ? t.result : '');
     append(state, actor, kind, p, t, summary, message, now);
     return state;
   }
-  return { STATUS, ROLE, PRIORITY, FORMAT, MAX_BYTES, BoardError, ensure, blank, ref, project, task, owner, code, validate, apply, reconcile };
+  return { STATUS, ROLE, PRIORITY, FORMAT, MAX_BYTES, BoardError, ensure, blank, ref, project, task, owner, code,
+    validate, apply, reconcile, taskFields, sourceFields, changed, append };
 });

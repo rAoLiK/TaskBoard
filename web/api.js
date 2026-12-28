@@ -26,7 +26,7 @@
   const cleanFilter = () => ({ q: '', branch: '', role: '', priority: '', blocked: false, archived: false, status: '' });
   const A = window.Board = {
     C, $, $$, h, option, options, optList, date, today, offline, cleanFilter,
-    state: C.blank(), repos: {}, profiles: [], info: {}, view: 'board', mode: 'status',
+    state: C.blank(), repos: {}, sources: {}, profiles: [], info: {}, view: 'board', mode: 'status',
     pid: 0, filter: cleanFilter(), gitQuery: '', remoteRefs: false, logQuery: '', logKind: '',
     sort: 'priority', syncing: false, online: true, drag: null, connected: '', gitError: '',
     activeProjects: () => A.state.projects.filter(p => !p.archived),
@@ -151,6 +151,10 @@
     if (offline) {
       C.ensure(endpoint === 'action' && action.type !== 'git.branch', '此项需要本地服务');
       const current = readFileState();
+      const pid = action.type === 'task.add' ? action.projectId : current.tasks.find(t => t.id === action.id)?.projectId;
+      if (action.type.startsWith('task.')) {
+        C.ensure(!C.project(current,pid).taskHead, '工程任务请通过“启动看板.cmd”写入，离线副本只供查阅');
+      }
       const state = C.apply(current, action);
       try {
         if (action.type === 'restore' && current.revision) localStorage.setItem(key + ':backup', JSON.stringify(current));
@@ -160,9 +164,16 @@
       }
       A.state = state;
     } else {
-      const { state } = await request(endpoint, action);
+      let response;
+      try { response = await request(endpoint, action); }
+      catch (error) {
+        if (error.status === 409 && action.type?.startsWith('task.')) await A.refreshGit(true);
+        throw error;
+      }
+      const { state } = response;
       if (state.revision >= A.state.revision) A.state = state;
       A.online = true;
+      return state.events.at(-1);
     }
     return A.state.events.at(-1);
   };
@@ -177,10 +188,16 @@
       const data = await request('git' + (force ? '?refresh=1' : ''));
       if (id !== syncId) return;
       A.repos = data.repos;
+      A.sources = data.sources || {};
+      if (data.revision > A.state.revision) {
+        await A.load();
+        A.markStale?.();
+      }
       A.connected = data.time;
       A.gitError = '';
     } catch (e) {
       A.gitError = e.message;
+      for (const p of A.activeProjects()) if (p.taskHead) A.sources[p.id] = { error: e.message };
       for (const repo of Object.values(A.repos)) repo.stale = true;
       if (force) A.error(e);
     } finally {

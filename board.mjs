@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import core from './web/model.js';
 import text from './web/handoff.js';
 import { Store, decode } from './lib/store.mjs';
+import { syncTasks, linkProject } from './lib/task-sync.mjs';
 import { localPath, portablePath } from './lib/git.mjs';
 import { inspectOne, comparison, profiles, configure, discover } from './lib/connections.mjs';
 import { serviceCommand } from './lib/service.mjs';
@@ -16,6 +17,8 @@ const HELP = [
   '',
   'open | start | serve | stop          打开 / 后台启动 / 前台运行 / 停止',
   'projects                            列出项目',
+  'link --project 名称 [--init]          接入已有任务，--init 新建本地任务分支',
+  'sync [--project 名称]                汇总工程任务',
   'project <名称> [--host 连接名] [--path 目录] [--base main]',
   'connections | connect <连接名> --target SSH别名 [--fallback 备用别名]',
   'discover --host 连接名 [--path 服务器目录]',
@@ -37,7 +40,7 @@ const HELP = [
   '完整选项与并发用法见 README.md。'
 ].join('\n');
 
-const booleans = ['help','yes','json','archived','unblock','clear-branches','connections'];
+const booleans = ['help','yes','json','archived','unblock','clear-branches','connections','init'];
 const repeated = ['branch','check','commit','pass'];
 const strings = ['port','path','host','target','fallback','base','guide','as','version','project','role','owner','title',
   'priority','description','due','status','blocked','text','result','artifacts'];
@@ -80,9 +83,30 @@ async function main() {
     return;
   }
   const emit = (obj, plain) => console.log(v.json || plain == null ? JSON.stringify(obj, null, 2) : plain);
-  const state = await store.read();
+  let state = await store.read();
   const id = Number(value?.replace(/^#/, ''));
   const byId = p => state.projects.find(row => row.id === p);
+  if (cmd === 'link') {
+    const p = projectFor(state, v.project);
+    state = await linkProject(store, p.id, { init: v.init, version: p.version });
+    const row = byId(p.id);
+    emit(row, row.name + ' · board/tasks · ' + row.taskHead.slice(0, 10));
+    return;
+  }
+  if (['sync','list','show','pack','export'].includes(cmd)) {
+    const only = v.project ? projectFor(state, v.project).id : cmd === 'show' ? task(state, id).projectId : undefined;
+    const sync = await syncTasks(store, only);
+    state = sync.state;
+    const entries = Object.entries(sync.sources);
+    for (const [k, source] of entries) {
+      if (source.error) console.error(byId(Number(k)).name + ' · 使用缓存 · ' + source.error);
+    }
+    if (cmd === 'sync') {
+      emit(sync.sources, entries.map(([k, s]) => [byId(Number(k)).name, s.head?.slice(0, 10), s.error || s.count + ' 项'].join('\t')).join('\n'));
+      if (entries.some(([,s]) => s.error)) process.exitCode = 1;
+      return;
+    }
+  }
   if (cmd === 'projects') {
     emit(state.projects, state.projects.map(p => [p.id, p.name, p.base, p.host, p.path, p.archived ? '已归档' : ''].join('\t')).join('\n'));
     return;

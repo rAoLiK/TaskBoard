@@ -55,6 +55,50 @@ async function setup(t) {
   return { page,ctx,errors,loc,click,fill,select,act,button,submit,confirm,closed,tab,synced,current,store,parent,path,git,url };
 }
 
+test('浏览器接入工程，桌面修改写入本地分支，AI 提交后保留并合并草稿', { timeout: 75000 }, async t=>{
+  const { page, errors, loc, fill, act, button, submit, confirm, closed, synced, current, parent, path, git } = await setup(t);
+  const initial = git('rev-parse','HEAD');
+  await act('new-project'); await fill('name','多工作树'); await fill('path',path);
+  await submit(); await closed(); await synced();
+  await button('项目管理'); await act('link-project');
+  await loc('#question select[name=mode]').selectOption('init'); await confirm();
+  await page.waitForFunction(()=>Board.project(1)?.taskHead && Board.sources[1]?.head);
+  assert.match(await loc('.project-table').innerText(),/board\/tasks/);
+  await button('任务看板'); await act('add-task'); await fill('title','工程任务');
+  await submit(); await closed();
+  const read = () => JSON.parse(git('show','board/tasks:tasks.jsonl'));
+  assert.equal(read().title,'工程任务');
+  await act('task'); await fill('title','桌面已保存'); await submit(); await closed();
+  assert.equal(read().title,'桌面已保存');
+  await act('task'); await act('handoff');
+  assert.equal(await loc('#brief-mode').inputValue(), 'project');
+  assert.match(await loc('#brief-text').inputValue(),/board\/tasks:tasks\.jsonl.*id=1/);
+  await loc('#no').click();
+  await fill('description','窗口草稿');
+  const dir = join(parent,'worktree');
+  git('worktree','add','-q',dir,'board/tasks');
+  await writeFile(join(dir,'tasks.jsonl'),JSON.stringify({ ...read(), status:'doing', role:'ai', owner:'Codex' }) + '\n');
+  git('-C',dir,'commit','-qm','AI update','--','tasks.jsonl');
+  git('worktree','remove',dir);
+  await submit(); await loc('[data-error]:visible').waitFor();
+  assert.equal(await loc('#field-description').inputValue(),'窗口草稿');
+  await act('merge-draft');
+  await loc('#question .merge-summary').waitFor();
+  await confirm();
+  await page.waitForFunction(()=>document.querySelector('#field-owner')?.value==='Codex');
+  assert.equal(await loc('#field-description').inputValue(),'窗口草稿');
+  await submit(); await closed(); await synced();
+  assert.equal(read().description,'窗口草稿');
+  assert.equal(read().status,'doing');
+  assert.equal((await current()).owner,'Codex');
+  assert.equal(git('rev-parse','HEAD'), initial);
+  assert.equal(git('status','--porcelain'),'');
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  assert.equal(await page.locator('.task-card').count(),1);
+  assert.match(await loc('.task-card').innerText(),/桌面已保存/);
+  assert.deepEqual(errors,[]);
+});
+
 test('真实浏览器完成任务、分支、多窗口、备份和迁移操作', {timeout:100000}, async t=>{
   const {page,ctx,errors,loc,click,fill,select,act,button,submit,confirm,closed,tab,synced,current,store,parent,path,git,url} = await setup(t);
   const card = '.task-card[data-id="1"]';

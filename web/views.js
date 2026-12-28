@@ -212,7 +212,7 @@
         b.name === r.base || inBranch(p,b.name).length) && includes([p.name,b.name,b.hash,b.subject,b.worktree,b.tracking],A.gitQuery)) || [];
       if (A.gitQuery && !rows.length) continue;
       const title = `<header class="section-head"><h2>${h(p.name)}</h2>
-        <span class="muted small">${h(p.host ? p.host + ' · 只读' : '本机')}</span>
+        <span class="muted small">${h(p.host ? p.host + ' · 代码只读' : '本机')}</span>
         <span class="muted small">${repoStatus(r)}</span>
         <span class="spacer"></span>
         ${isRepo ? `<button class="link" data-do="trees" data-p="${p.id}">工作树</button>
@@ -284,11 +284,16 @@
           const r = repo(p.id);
           return `<tr class="${p.archived ? 'archived' : ''}"><td>
           ${p.archived ? h(p.name) : `<button class="link plain" data-do="goto-project" data-p="${p.id}">${h(p.name)}</button>`}</td>
-          <td class="repo-path"><div>${h(p.host ? p.host + ' · SSH 只读' : '本机')}</div><span class="muted mono">${h(p.path || '—')}</span></td>
+          <td class="repo-path"><div>${h(p.host || '本机')} · ${p.taskHead ?
+            `<span class="mono" title="${h(p.taskHead)}">board/tasks · ${h(p.taskHead.slice(0,8))}</span>` : '桌面任务'}</div>
+            <span class="muted mono">${h(p.path || '—')}</span>
+            ${p.taskHead && A.sources[p.id]?.error ? `<div class="danger small">任务缓存 · ${h(A.sources[p.id].error)}</div>` : ''}</td>
           <td class="mono split">${h(p.base || r?.base || '自动')}</td>
           <td>${p.archived ? '已归档' : repoStatus(r)}${r?.error ? `<div class="danger small">${h(r.error)}</div>` : ''}</td>
           <td>${tasks.filter(t => t.status !== 'done').length} / ${tasks.length}</td>
           <td class="nowrap"><button class="link" data-do="edit-project" data-p="${p.id}">设置</button>
+          ${p.path && !A.offline && !p.archived && (!p.taskHead || A.sources[p.id]?.error) ?
+            `<button class="link" data-do="link-project" data-p="${p.id}">${p.taskHead ? '重新接入' : '接入任务'}</button>` : ''}
           <button class="link" data-do="archive-project" data-p="${p.id}">${p.archived ? '恢复' : '归档'}</button></td></tr>`;
         }).join('')}</tbody></table></div>
         ${!rows.length ? '<div class="empty">尚未添加项目</div>' : ''}
@@ -307,13 +312,15 @@
     const remote = A.activeProjects().filter(p => p.host);
     const hosts = [...new Set(remote.map(p => p.host))];
     const stale = remote.filter(p => repo(p.id)?.stale || repo(p.id)?.kind === 'error');
+    const errors = A.activeProjects().filter(p => p.taskHead && A.sources[p.id]?.error);
     const first = repo(remote[0]?.id);
     const label = hosts.length > 1 ? hosts.length + ' 台服务器' : hosts[0] || '本机';
-    el.className = (!A.online || stale.length && !A.syncing || A.gitError) ? 'danger' : 'subtle';
+    el.className = (!A.online || (stale.length || errors.length) && !A.syncing || A.gitError) ? 'danger' : 'subtle';
     el.textContent = A.offline ? '离线副本' : !A.online ? '服务未连接' :
-      A.syncing ? label + '　同步中…' : stale.length || A.gitError ? label + '　' +
+      A.syncing ? label + '　同步中…' : errors.length ? errors.length + ' 个项目使用任务缓存' : stale.length || A.gitError ? label + '　' +
         (first?.synced ? '缓存 ' + date(first.synced) : '同步失败') : label + (A.connected ? '　' + date(A.connected,'time') : '');
-    el.title = A.offline ? '数据仅保存在当前浏览器' : A.gitError || stale.map(p => p.name + ' · ' + (repo(p.id).error || repo(p.id).message)).join('\n')
+    el.title = A.offline ? '数据仅保存在当前浏览器' : A.gitError || errors.map(p => p.name + ' · ' + A.sources[p.id].error).join('\n')
+      || stale.map(p => p.name + ' · ' + (repo(p.id).error || repo(p.id).message)).join('\n')
       || (A.connected ? 'Git 同步于 ' + date(A.connected,'full') : '');
     $('#refresh').disabled = A.syncing;
   };
