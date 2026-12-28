@@ -147,8 +147,12 @@
     const stored = taskId ? task(taskId) : null;
     const t = defaults.draft ? { ...stored, ...defaults.draft } : stored;
     if (taskId && !t) throw new Error('任务不存在，请刷新');
-    const pid = t?.projectId || defaults.p || A.pid || A.activeProjects()[0]?.id;
+    const editable = A.activeProjects().filter(row => !A.offline || !row.taskHead);
+    const pid = t?.projectId || defaults.p || A.pid || editable[0]?.id;
     const p = project(pid);
+    if (!t && A.offline && (p?.taskHead || (!p && A.activeProjects().length))) {
+      throw new Error('工程任务只供离线查阅，请用“启动看板.cmd”连接工程后新建');
+    }
     if (!p) return A.openProject();
     const events = A.state.events.filter(e => e.taskId === t?.id).reverse();
     const r = repo(pid);
@@ -156,14 +160,15 @@
     const branches = t ? [...t.branches] : defaults.branch !== undefined ? [defaults.branch].filter(Boolean) :
       A.pid && r?.head ? [r.head] : [];
     const role = t?.role || 'none';
-    const locked = t?.archived || p.archived;
-    const heading = t ? `<span class="id">${C.code(t.id)}</span>　${h(p.name)}${locked ? '　已归档' : ''}` : '新建任务';
+    const locked = t?.archived || p.archived || (A.offline && !!p.taskHead);
+    const heading = t ? `<span class="id">${C.code(t.id)}</span>　${h(p.name)}${p.taskHead ? '　工程任务 ' + t.repoId : ''}${t.archived || p.archived ? '　已归档' : ''}` : '新建任务';
     const checks = t?.checks || [];
     const body = `<div id="stale" class="notice row" hidden>此任务有新版本。${button('merge-draft','核对并合并','link')}
       ${button('draft-copy','下载草稿','link')}${button('reload-task','加载最新版本','link')}</div>
+      ${p.taskHead && A.sources[p.id]?.error ? `<div class="notice">任务缓存 · ${h(A.sources[p.id].error)}</div>` : ''}
       <fieldset${check(locked,'disabled')}>
       <div class="edit-title">
-        ${t ? '' : `<label>项目${select('project',A.activeProjects().map(row => option(row.id,row.name,pid)).join(''))}</label>`}
+        ${t ? '' : `<label>项目${select('project',editable.map(row => option(row.id,row.name,pid)).join(''))}</label>`}
         <label class="grow">任务标题${input('title',t?.title,'maxlength="160" required placeholder="要完成的工程任务"' + (t ? '' : ' autofocus'))}</label>
       </div>
       </fieldset>
@@ -200,7 +205,8 @@
           <div class="inline note-tools"><span class="subtle small">记录为人工留言</span>${gap}${button('post-note','添加留言')}</div>`}
         <div class="history">${A.events(events,true)}</div></div>` : ''}`;
     let footer;
-    if (locked) footer = p.archived ? '<span class="subtle">请先在项目管理中恢复项目</span>' :
+    if (A.offline && p.taskHead) footer = '<span class="subtle">工程任务 · 离线只读</span>' + gap + cancel;
+    else if (locked) footer = p.archived ? '<span class="subtle">请先在项目管理中恢复项目</span>' :
       gap + button('archive-task','恢复任务','primary');
     else if (!t) footer = cancel + gap + button('new-check','添加验收项','link') + submit('创建任务');
     else {
@@ -256,18 +262,20 @@
     return !old || Object.entries(data).some(([k,v]) => JSON.stringify(v) !== JSON.stringify(old[k]));
   }
 
-  function brief(t, remoteReply) {
+  function brief(t, mode) {
     const p = project(t.projectId);
-    return T.details(A.state,t,{ ...A.info, repo: repo(p.id), target: A.profiles.find(c => c.name === p.host)?.target, remoteReply });
+    return T.details(A.state,t,{ ...A.info, repo: repo(p.id), target: A.profiles.find(c => c.name === p.host)?.target,
+      remoteReply: mode === 'remote', inProject: mode === 'project' });
   }
   async function handoff(t) {
     const p = project(t.projectId);
-    const remote = !!p.host || A.offline;
-    const raw = brief(t,remote);
+    const mode = p.taskHead ? 'project' : p.host || A.offline ? 'remote' : 'local';
+    const raw = brief(t,mode);
     const result = await A.ask('交接任务 ' + C.code(t.id),'','复制交接',
       `<div class="inline"><label class="grow">交接方式<select name="mode" id="brief-mode">
-        ${option('remote','返回 JSON，人工确认回填',remote ? 'remote' : 'local')}
-        ${A.offline ? '' : option('local','本机 AI 命令行',remote ? 'remote' : 'local')}</select></label>
+        ${p.taskHead ? option('project','工程内更新任务',mode) : ''}
+        ${option('remote','返回 JSON，人工确认回填',mode)}
+        ${A.offline ? '' : option('local','本机 AI 命令行',mode)}</select></label>
         <button id="save-brief" type="button">下载 Markdown</button></div>
         <label>交接内容<textarea name="brief" id="brief-text" rows="13" readonly>${h(raw)}</textarea></label>`);
     if (result) {
@@ -275,7 +283,7 @@
     }
   }
   prompt.addEventListener('change', e => {
-    if (e.target.id === 'brief-mode') $('#brief-text').value = brief(task(id()),e.target.value === 'remote');
+    if (e.target.id === 'brief-mode') $('#brief-text').value = brief(task(id()),e.target.value);
   });
   prompt.addEventListener('click', e => {
     if (e.target.id === 'save-brief') A.download('task-' + id() + '.md',$('#brief-text').value,'text/markdown');
@@ -417,7 +425,7 @@
     const names = [...new Set([...(host ? [host] : []),...A.profiles.map(c=>c.name)])];
     const token = open({ title: p ? '项目设置' : '添加项目', type: 'narrow',
       body: `<label>项目名称${input('name',p?.name,'maxlength="80" required autofocus')}</label>
-        <label>项目位置${select('host',option('','本机',host) + names.map(n=>option(n,n + ' · SSH 只读',host)).join(''))}</label>
+        <label>项目位置${select('host',option('','本机',host) + names.map(n=>option(n,n + ' · SSH',host)).join(''))}</label>
         <div class="field-label">仓库或目录${gap}${!A.offline ? button('discover','选择仓库','link') : ''}</div>
         ${input('path',p?.path,'class="mono" aria-label="仓库或目录" maxlength="2048"')}
         <div id="folder-list" hidden></div>
@@ -440,8 +448,8 @@
       const remote = !!val('host');
       field('path').required = remote;
       field('path').placeholder = remote ? '/home/user/work/project' : '本机绝对路径或相对看板目录的路径，可留空';
-      $('#connection-tip').textContent = remote ? '通过 SSH 读取分支和工作树。任务数据保存在本机。'
-        : '可使用普通目录。移动项目后在此重新绑定路径。';
+      $('#connection-tip').textContent = p?.taskHead ? '任务保存到本地 board/tasks 分支。变更位置后需重新接入。'
+        : '任务默认保存在桌面。可在项目管理中接入工程任务。';
     }
     updatePath();
     field('host').onchange = () => {
@@ -462,6 +470,22 @@
       list.innerHTML = folders.length ? `<div class="select-list">${folders.map(f => button('choose-folder',
         h(f.name) + (f.linked ? '　工作树' : ''), 'link', 'data-path="' + h(f.path) + '" data-name="' + h(f.name) + '"')).join('')}</div>` : '未找到同级仓库';
     };
+  };
+
+  A.linkProject = async pid => {
+    const p = project(pid);
+    const hasTasks = A.state.tasks.some(t => t.projectId === pid);
+    const form = await A.ask('接入 ' + p.name,
+      '允许读写此仓库的本地 board/tasks 分支。仅提交 tasks.jsonl，不推送。', '接入',
+      `<p class="mono split">${h(p.host ? p.host + ' · ' : '')}${h(p.path)}</p>` +
+      (p.taskHead ? '' : `<label>任务来源<select name="mode">
+        ${hasTasks ? '' : '<option value="existing">读取已有任务分支</option>'}
+        <option value="init">新建任务分支${hasTasks ? '并写入桌面任务' : ''}</option></select></label>`));
+    if (!form) return;
+    await A.save({ id: p.id, version: p.version, init: form.mode === 'init' }, 'link');
+    A.render();
+    A.refreshGit(true);
+    A.toast('已接入工程任务');
   };
 
   A.archiveProject = async pid => {

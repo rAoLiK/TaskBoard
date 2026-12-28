@@ -55,7 +55,7 @@
         A.render();
         if (A.offline) A.toast('已刷新');
         else A.refreshGit(true).then(() => {
-          if (!A.gitError && !Object.values(A.repos).some(r=>r.stale)) A.toast('已刷新');
+          if (!A.gitError && !Object.values(A.repos).some(r=>r.stale) && !Object.values(A.sources).some(s=>s.error)) A.toast('已刷新');
           else A.toast('部分仓库未同步，请在项目管理中检查连接',true);
         });
         break;
@@ -80,6 +80,7 @@
       }
       case 'new-project': return A.openProject(0,d.host);
       case 'edit-project': return A.openProject(pid);
+      case 'link-project': return A.linkProject(pid);
       case 'archive-project': return A.archiveProject(pid);
       case 'connection': return A.openConnection(d.host);
       case 'goto-project': selectProject(pid); return navigate('board');
@@ -181,11 +182,11 @@
       } else {
         A.refreshGit();
         setInterval(A.poll, 4500);
-        setInterval(() => { if (!document.hidden && !panel.open && !A.drag) A.refreshGit(); }, 90000);
+        setInterval(() => { if (!document.hidden && !A.drag) A.refreshGit(); }, 30000);
         document.addEventListener('visibilitychange', () => {
           if (document.hidden) return;
           A.poll();
-          if (!A.connected || Date.now() - Date.parse(A.connected) > 90000) A.refreshGit();
+          if (!A.connected || Date.now() - Date.parse(A.connected) > 30000) A.refreshGit();
         });
       }
     } catch (error) {
