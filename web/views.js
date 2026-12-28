@@ -48,16 +48,22 @@
       </select>
     </label>`;
   }
-  function heading(action, extra = '') {
+  function heading(action) {
     return `<div class="pagehead">
-      <div class="heading">${projectPicker()}${extra}</div>
+      ${projectPicker()}
       <div class="actions">${action}</div></div>`;
   }
-  function countText(rows) {
-    const p = project(A.pid);
-    if (!p) return `${scoped().length} 个项目<span class="middot">·</span>${rows.length} 项任务`;
-    const git = repo(p.id);
-    return `${rows.length} 项任务${git?.kind === 'repo' ? `<span class="middot">·</span><button class="link mono" data-do="goto-git" data-p="${p.id}">${h(git.head || git.oid.slice(0,8))}</button>` : ''}`;
+  function batchBar(archived) {
+    if (!A.selection) return '';
+    const projects = A.view === 'projects';
+    return `<div class="batch-bar row" role="group" aria-label="批量管理">
+      <label class="check"><input type="checkbox" id="select-all">全选</label>
+      <span id="selection-count" role="status"></span>
+      ${projects || archived ? '' : '<button class="link" data-do="batch" data-op="edit">批量修改</button>'}
+      <button class="link" data-do="batch" data-op="${archived ? 'restore' : 'archive'}">${archived ? '恢复' : '归档'}</button>
+      <button class="link danger" data-do="batch" data-op="delete">${projects ? '永久删除' : '删除'}</button>
+      <span class="spacer"></span><button class="link" data-do="batch-end">退出多选</button>
+    </div>`;
   }
   function board() {
     const f = A.filter;
@@ -69,7 +75,7 @@
       ${Object.entries(modes).map(([v, name]) => `<button data-do="mode" data-mode="${v}" aria-pressed="${pressed(A.mode === v)}">${name}</button>`).join('')}
       </div>
       <button class="primary" data-do="add-task"${A.activeProjects().length ? '' : ' disabled'}>新建任务</button>`;
-    return `${heading(controls, `<span id="counts" class="subtle">${countText(rows)}</span>`)}
+    return `${heading(controls)}
       <div class="filters">
         <input id="task-q" class="search" type="search" placeholder="搜索任务、编号或提交" aria-label="搜索任务" value="${h(f.q)}">
         <select id="branch-filter" data-filter="branch" aria-label="分支筛选" class="branch-filter">
@@ -82,51 +88,100 @@
         <label class="check"><input type="checkbox" data-filter="blocked"${marked(f.blocked)}>仅阻塞</label>
         <button data-do="clear" class="link" id="clear"${Object.values(f).some(Boolean) ? '' : ' hidden'}>清除筛选</button>
         <span class="spacer"></span>
+        ${!A.selection && scoped().length ? '<button class="link" data-do="batch-start">批量管理</button>' : ''}
         <button class="link archive-filter" aria-pressed="${pressed(f.archived)}" data-do="archive-filter">${f.archived ? '返回当前任务' : '已归档'}</button>
       </div>
+      ${batchBar(f.archived)}
       <div id="results">${boardBody(rows)}</div>`;
   }
 
+  A.selectable = () => A.view === 'projects' ? A.state.projects.filter(p => p.archived === A.showArchivedProjects)
+    : A.filtered().filter(t => !A.offline || !project(t.projectId).taskHead);
+  A.syncSelection = () => {
+    if (!A.selection || !$('#select-all')) return;
+    const visible = new Map(A.selectable().map(t => [t.id, t.version]));
+    for (const [id, version] of A.selection) {
+      if (visible.get(id) !== version) A.selection.delete(id);
+    }
+    const n = A.selection.size;
+    const all = $('#select-all');
+    all.disabled = !visible.size;
+    all.checked = !!n && n === visible.size;
+    all.indeterminate = !!n && n < visible.size;
+    $('#selection-count').textContent = '已选 ' + n + (A.view === 'projects' ? ' 个项目' : ' 项');
+    for (const el of $$('[data-do=batch]')) el.disabled = !n;
+    if (A.view === 'projects') {
+      for (const box of $$('[data-select-project]')) {
+        box.checked = A.selection.has(Number(box.dataset.selectProject));
+        box.closest('tr').classList.toggle('selected', box.checked);
+      }
+      const readOnly = A.offline && A.state.projects.some(p => p.taskHead && A.selection.has(p.id));
+      const del = $('[data-do=batch][data-op=delete]');
+      del.disabled = !n || readOnly;
+      del.title = readOnly ? '请启动本机服务后删除已接入工程任务的项目' : '';
+      return;
+    }
+    for (const el of $$('#results button[data-do=task]')) {
+      const id = Number(el.dataset.id);
+      const selected = A.selection.has(id);
+      el.disabled = !visible.has(id);
+      el.setAttribute('aria-pressed', pressed(selected));
+      el.closest('tr[data-do=task]')?.classList.toggle('selected', selected);
+    }
+  };
+
   const priority = t => `<span class="priority p${t.priority.slice(1)}">${t.priority}</span>`;
-  const idTag = t => `<span class="id">${C.code(t.id)}</span>`;
   function due(t) {
     if (!t.due || t.status === 'done') return '';
     const late = t.due < today();
     return `<span class="${late ? 'danger' : 'subtle'}" title="截止 ${t.due}">${late ? '逾期 ' : ''}${t.due.slice(5)}</span>`;
-  }
-  function progress(t) {
-    if (t.status === 'done' && t.commits.length) return `<span class="mono" title="${t.commits.join(' ')}">${t.commits[0].slice(0, 8)}</span>`;
-    if (t.checks.length) return `<span>验收 ${t.checks.filter(c => c.done).length}/${t.checks.length}</span>`;
-    if (t.commits.length) return `<span class="mono">${t.commits[0].slice(0, 8)}</span>`;
-    return '';
   }
   function branchLabel(t) {
     const first = t.branches[0];
     if (!first) return '<span class="subtle">未关联分支</span>';
     return `<span class="branch-name mono" title="${h(t.branches.join(' · '))}">${h(first)}${t.branches.length > 1 ? `<span class="more">+${t.branches.length - 1}</span>` : ''}</span>`;
   }
-  function card(t, compact = false) {
-    const p = project(t.projectId);
-    return `<button class="task-card${compact ? ' compact' : ''}" type="button" data-do="task" data-id="${t.id}"
-      draggable="${!t.archived}" aria-label="${h(C.code(t.id) + ' ' + t.title)}">
-      <span class="card-head">${idTag(t)}${!A.pid && !compact ? `<span class="card-project">${h(p.name)}</span>` : ''}
-        <span class="spacer"></span>${priority(t)}</span>
+  function cardSummary(t) {
+    return `<span class="card-head">
+        <span class="id">${C.code(t.id)}</span>
+        <span class="card-project">${h(project(t.projectId).name)}</span>
+        ${priority(t)}
+      </span>
       <span class="card-title">${h(t.title)}</span>
-      ${compact ? '' : branchLabel(t)}
-      ${t.blocked ? `<span class="card-blocked">阻塞 · ${h(t.blocked)}</span>` : ''}
-      <span class="card-foot"><span>${h(C.owner(t))}</span><span class="spacer"></span>${due(t)}${compact ? '' : progress(t)}</span>
-    </button>`;
+      ${t.branches.length ? `<span class="branch-name mono">${h(t.branches.join('\n'))}</span>` : ''}`;
   }
+  function card(t, compact = false) {
+    return `<button class="task-card${compact ? ' compact' : ''}" type="button" data-do="task" data-id="${t.id}"
+      draggable="${!A.selection && !t.archived}">${cardSummary(t)}</button>`;
+  }
+
+  A.taskPreview = t => {
+    const late = t.status !== 'done' && t.due && t.due < today();
+    const passed = t.checks.filter(c => c.done).length;
+    return `<div class="preview-summary">${cardSummary(t)}</div>
+      <dl class="preview-meta">
+        <dt>状态</dt><dd>${C.STATUS[t.status]}${t.archived ? ' · 已归档' : ''}</dd>
+        <dt>负责人</dt><dd>${h(C.owner(t))}</dd>
+        ${t.due ? `<dt>截止日</dt><dd class="${late ? 'danger' : ''}">${h(t.due)}${late ? ' · 已逾期' : ''}</dd>` : ''}
+        ${t.blocked ? `<dt>阻塞原因</dt><dd class="danger note">${h(t.blocked)}</dd>` : ''}
+      </dl>
+      ${t.description ? `<p class="note">${h(t.description)}</p>` : ''}
+      ${t.checks.length ? `<section><h3>验收 ${passed}/${t.checks.length}</h3>
+        <ul>${t.checks.map(c => `<li><span class="muted">${c.done ? '已通过' : '待验收'}</span>${h(c.text)}</li>`).join('')}</ul></section>` : ''}
+      ${t.result ? `<section><h3>交付结果</h3><p class="note">${h(t.result)}</p></section>` : ''}
+      ${t.commits.length ? `<div class="mono">提交　${t.commits.map(hash => h(hash.slice(0,12))).join('　')}</div>` : ''}
+      <div class="subtle">更新于 ${date(t.updated,'full')}</div>`;
+  };
 
   function columns(rows) {
     return `<div class="kanban">
       ${statusLabels.map(([value, name]) => {
         const tasks = rows.filter(t => t.status === value);
         return `<section class="lane ${value}" data-drop="${value}" aria-label="${name}">
-          <header><h2>${name}</h2><span class="count">${tasks.length}</span>
-            ${!A.filter.archived ? `<button class="link lane-add" data-do="add-task" data-status="${value}" aria-label="新建${name}任务">新建</button>` : ''}
+          <header><h2>${name}</h2>
+            ${!A.selection && !A.filter.archived ? `<button class="link lane-add" data-do="add-task" data-status="${value}" aria-label="新建${name}任务">新建</button>` : ''}
           </header>
-          <div class="stack">${tasks.map(t => card(t)).join('') || '<span class="empty-lane">暂无任务</span>'}</div>
+          <div class="stack">${tasks.map(t => card(t)).join('')}</div>
         </section>`;
       }).join('')}
     </div>`;
@@ -147,15 +202,14 @@
         groups.push({ p, name, group });
       }
     }
-    return `<div class="matrix-tools"><label class="check"><input type="checkbox" id="show-empty"${marked(A.showEmptyRefs)}>显示空分支</label>
-      <span class="subtle">多分支任务在各关联行显示，编号相同。</span></div>
+    return `<label class="check matrix-tools"><input type="checkbox" id="show-empty"${marked(A.showEmptyRefs)}>显示空分支</label>
       <div class="scroll"><table class="matrix"><thead><tr><th>项目 / 分支</th>
       ${statusLabels.map(([,text]) => `<th>${text}</th>`).join('')}</tr></thead><tbody>
       ${groups.map(({p,name,group}) => `<tr><th scope="row"><span class="muted">${h(p.name)}</span>
         ${name && A.branch(p.id,name)?.hash ?
           `<button class="link mono split" data-do="compare" data-p="${p.id}" data-branch="${h(name)}">${h(name)}</button>` :
           `<span class="mono split">${h(name || '未关联分支')}</span>`}
-        <button class="link small" data-do="add-task" data-p="${p.id}" data-branch="${h(name)}">新建任务</button></th>
+        ${A.selection ? '' : `<button class="link small" data-do="add-task" data-p="${p.id}" data-branch="${h(name)}">新建任务</button>`}</th>
         ${statusLabels.map(([status]) => `<td data-drop="${status}" data-p="${p.id}" data-branch="${h(name)}">${group.filter(t => t.status === status).map(t => card(t,true)).join('')}</td>`).join('')}
       </tr>`).join('')}</tbody></table></div>`;
   }
@@ -167,18 +221,18 @@
       <th>负责人</th><th>状态</th>
       <th><button data-do="sort" data-by="due" class="link">截止${A.sort === 'due' ? ' ↑' : ''}</button></th>
       <th><button data-do="sort" data-by="updated" class="link">更新${A.sort === 'updated' ? ' ↓' : ''}</button></th></tr></thead>
-      <tbody>${rows.map(t => `<tr>
+      <tbody>${rows.map(t => `<tr${A.selection ? ` data-do="task" data-id="${t.id}"` : ''}>
       <td><button class="link mono" data-do="task" data-id="${t.id}">${C.code(t.id)}</button></td>
       <td>${h(project(t.projectId).name)}</td>
-      <td class="task-name"><button class="link plain" data-do="task" data-id="${t.id}">${h(t.title)}</button>
+      <td class="task-name">${A.selection ? `<strong>${h(t.title)}</strong>` : `<button class="link plain" data-do="task" data-id="${t.id}">${h(t.title)}</button>`}
       ${t.blocked ? `<span class="card-blocked">阻塞 · ${h(t.blocked)}</span>` : ''}</td>
       <td>${branchLabel(t)}</td><td>${priority(t)}</td><td>${h(C.owner(t))}</td>
-      <td>${t.archived ? C.STATUS[t.status] : `<select class="table-status" aria-label="${C.code(t.id)} 状态" data-change-status="${t.id}">${options(C.STATUS,t.status)}</select>`}</td>
+      <td>${t.archived || A.selection ? C.STATUS[t.status] : `<select class="table-status" aria-label="${C.code(t.id)} 状态" data-change-status="${t.id}">${options(C.STATUS,t.status)}</select>`}</td>
       <td>${due(t) || '—'}</td><td class="nowrap subtle" title="${date(t.updated,'full')}">${date(t.updated)}</td>
       </tr>`).join('')}</tbody></table></div>`;
   }
   function boardBody(rows) {
-    if (!A.activeProjects().length) return `<div class="empty"><p>尚未添加项目</p><button class="primary" data-do="new-project">添加项目</button>
+    if (!A.activeProjects().length) return `<div class="empty"><p>${A.state.projects.length ? '项目已全部归档' : '尚未添加项目'}</p><button class="primary" data-do="new-project">添加项目</button>
       <button data-do="backup">导入备份</button></div>`;
     if (!rows.length && !(A.mode === 'branches' && !A.filter.archived)) {
       if (Object.values(A.filter).some(Boolean)) return `<div class="empty">${A.filter.archived ? '暂无归档任务' : '没有符合条件的任务'}　<button class="link" data-do="clear">清除筛选</button></div>`;
@@ -188,11 +242,9 @@
 
   function gitPage() {
     return `${heading(`<button data-do="navigate" data-view="projects">管理项目</button>
-      <button class="primary" data-do="add-task"${A.activeProjects().length ? '' : ' disabled'}>新建任务</button>`,
-      '<span class="subtle">Git 分支</span>')}
+      <button class="primary" data-do="add-task"${A.activeProjects().length ? '' : ' disabled'}>新建任务</button>`)}
       <div class="filters"><input id="git-q" type="search" class="search" aria-label="搜索分支" placeholder="搜索分支、提交或工作树" value="${h(A.gitQuery)}">
       <label class="check"><input type="checkbox" id="remote-refs"${marked(A.remoteRefs)}>显示全部远端跟踪分支</label>
-      <span class="spacer"></span><span class="subtle">${A.offline ? '离线副本' : '按仓库现有引用读取'}</span>
       </div>
       <div id="results">${gitBody()}</div>`;
   }
@@ -256,7 +308,7 @@
       <div class="event-text">${h(e.summary)}</div>${e.note ? `<div class="note">${h(e.note)}</div>` : ''}</div>
   </div>`).join('');
   function logPage() {
-    return `${heading(`<button data-do="report">导出任务报告</button>`, '<span class="subtle">协作记录</span>')}
+    return `${heading(`<button data-do="report">导出任务报告</button>`)}
       <div class="filters"><input type="search" id="log-q" class="search" placeholder="搜索任务、操作者或内容" aria-label="搜索记录" value="${h(A.logQuery)}">
       <select id="log-kind" aria-label="记录类型">${options({ '': '全部记录', review: '交接与验收', note: '留言', task: '任务变更', project: '项目与分支' }, A.logKind)}</select>
       </div><div id="results">${logBody()}</div>`;
@@ -273,77 +325,94 @@
   }
 
   function projectPage() {
-    const rows = A.state.projects.slice().sort((a,b) => Number(a.archived) - Number(b.archived));
-    const conns = A.profiles;
-    return `<div class="pagehead"><h2 class="title">项目管理</h2>
-        <div class="actions"><button class="primary" data-do="new-project">添加项目</button></div></div>
-        <div class="scroll"><table class="project-table"><thead><tr>
-        <th>项目</th><th>位置</th><th>比较基线</th><th>Git 状态</th><th>未完成 / 全部</th><th>操作</th></tr></thead><tbody>
+    const archived = A.state.projects.filter(p => p.archived);
+    if (A.showArchivedProjects && !archived.length) {
+      A.showArchivedProjects = false;
+      A.selection = null;
+    }
+    const inArchive = A.showArchivedProjects;
+    const rows = inArchive ? archived : A.activeProjects();
+    if (!rows.length) A.selection = null;
+    const header = `<div class="pagehead"><h2 class="title">${inArchive ? '已归档项目' : '项目管理'}</h2>
+        <div class="actions">
+          ${!A.selection && rows.length ? '<button class="link" data-do="batch-start">批量管理</button>' : ''}
+          ${archived.length ? `<button class="link" data-do="project-archive-filter">${inArchive ? '返回项目列表' : '已归档项目'}</button>` : ''}
+          ${inArchive || A.selection ? '' : '<button class="primary" data-do="new-project">添加项目</button>'}
+        </div></div>${batchBar(inArchive)}`;
+    const table = rows.length ? `<div class="scroll"><table class="project-table"><thead><tr>
+        <th>项目</th><th>位置</th><th>比较基线</th>${inArchive ? '' : '<th>Git 状态</th>'}<th>未完成 / 全部</th>${A.selection ? '' : '<th>操作</th>'}</tr></thead><tbody>
         ${rows.map(p => {
           const tasks = active(p);
-          const r = repo(p.id);
-          return `<tr class="${p.archived ? 'archived' : ''}"><td>
-          ${p.archived ? h(p.name) : `<button class="link plain" data-do="goto-project" data-p="${p.id}">${h(p.name)}</button>`}</td>
+          const r = inArchive ? null : repo(p.id);
+          const name = A.selection ? `<label class="project-choice"><input type="checkbox" data-select-project="${p.id}">${h(p.name)}</label>`
+            : p.archived ? h(p.name) : `<button class="link plain" data-do="goto-project" data-p="${p.id}">${h(p.name)}</button>`;
+          return `<tr${A.selection ? ' data-project-row' : ''}><td>${name}</td>
           <td class="repo-path"><div>${h(p.host || '本机')} · ${p.taskHead ?
             `<span class="mono" title="${h(p.taskHead)}">board/tasks · ${h(p.taskHead.slice(0,8))}</span>` : '桌面任务'}</div>
             <span class="muted mono">${h(p.path || '—')}</span>
-            ${p.taskHead && A.sources[p.id]?.error ? `<div class="danger small">任务缓存 · ${h(A.sources[p.id].error)}</div>` : ''}</td>
+            ${!inArchive && p.taskHead && A.sources[p.id]?.error ? `<div class="danger small">任务缓存 · ${h(A.sources[p.id].error)}</div>` : ''}</td>
           <td class="mono split">${h(p.base || r?.base || '自动')}</td>
-          <td>${p.archived ? '已归档' : repoStatus(r)}${r?.error ? `<div class="danger small">${h(r.error)}</div>` : ''}</td>
+          ${inArchive ? '' : `<td>${repoStatus(r)}${r?.error ? `<div class="danger small">${h(r.error)}</div>` : ''}</td>`}
           <td>${tasks.filter(t => t.status !== 'done').length} / ${tasks.length}</td>
-          <td class="nowrap"><button class="link" data-do="edit-project" data-p="${p.id}">设置</button>
+          ${A.selection ? '' : `<td class="nowrap"><button class="link" data-do="edit-project" data-p="${p.id}">设置</button>
           ${p.path && !A.offline && !p.archived && (!p.taskHead || A.sources[p.id]?.error) ?
             `<button class="link" data-do="link-project" data-p="${p.id}">${p.taskHead ? '重新接入' : '接入任务'}</button>` : ''}
-          <button class="link" data-do="archive-project" data-p="${p.id}">${p.archived ? '恢复' : '归档'}</button></td></tr>`;
-        }).join('')}</tbody></table></div>
-        ${!rows.length ? '<div class="empty">尚未添加项目</div>' : ''}
-        ${A.offline ? '<div class="notice">运行“启动看板.cmd”可读取服务器和本机的 Git 信息。</div>' :
+          <button class="link" data-do="archive-project" data-p="${p.id}">${p.archived ? '恢复' : '归档'}</button>
+          ${A.offline && p.taskHead ? '' : `<button class="link danger" data-do="delete-project" data-p="${p.id}">删除</button>`}</td>`}</tr>`;
+        }).join('')}</tbody></table></div>` :
+      `<div class="empty">${archived.length ? '项目已全部归档' : '尚未添加项目'}</div>`;
+    if (inArchive || A.selection) return header + table;
+    const conns = A.profiles;
+    return header + table + (A.offline ? '<div class="notice">运行“启动看板.cmd”可读取服务器和本机的 Git 信息。</div>' :
           `<section class="group connections"><header class="section-head"><h2>SSH 连接</h2><span class="spacer"></span>
           <button class="link" data-do="connection">添加连接</button></header>
           ${conns.length ? `<div class="scroll"><table><thead><tr><th>名称</th><th>SSH 目标</th><th>备用目标</th><th>服务器</th><th>操作</th></tr></thead>
           <tbody>${conns.map(c => `<tr><td>${h(c.name)}</td><td class="mono">${h(c.target)}</td><td class="mono">${h(c.fallback || '—')}</td><td>${h(c.machine)}</td>
             <td><button class="link" data-do="connection" data-host="${h(c.name)}">设置</button>
-            <button class="link" data-do="new-project" data-host="${h(c.name)}">添加项目</button></td></tr>`).join('')}</tbody></table></div>` : ''}</section>`}
-    `;
+            <button class="link" data-do="new-project" data-host="${h(c.name)}">添加项目</button></td></tr>`).join('')}</tbody></table></div>` : ''}</section>`);
   }
 
   A.syncLabel = () => {
     const el = $('#sync');
     const remote = A.activeProjects().filter(p => p.host);
-    const hosts = [...new Set(remote.map(p => p.host))];
     const stale = remote.filter(p => repo(p.id)?.stale || repo(p.id)?.kind === 'error');
     const errors = A.activeProjects().filter(p => p.taskHead && A.sources[p.id]?.error);
-    const first = repo(remote[0]?.id);
-    const label = hosts.length > 1 ? hosts.length + ' 台服务器' : hosts[0] || '本机';
-    el.className = (!A.online || (stale.length || errors.length) && !A.syncing || A.gitError) ? 'danger' : 'subtle';
+    const first = repo(stale[0]?.id);
+    const warning = !A.online || (stale.length || errors.length) && !A.syncing || A.gitError;
+    el.className = warning ? 'danger' : 'subtle';
     el.textContent = A.offline ? '离线副本' : !A.online ? '服务未连接' :
-      A.syncing ? label + '　同步中…' : errors.length ? errors.length + ' 个项目使用任务缓存' : stale.length || A.gitError ? label + '　' +
-        (first?.synced ? '缓存 ' + date(first.synced) : '同步失败') : label + (A.connected ? '　' + date(A.connected,'time') : '');
+      A.syncing ? '同步中…' : errors.length ? errors.length + ' 个项目使用任务缓存' : stale.length || A.gitError ?
+        (first?.synced ? '缓存 ' + date(first.synced) : '同步失败') : '';
+    el.hidden = !el.textContent;
     el.title = A.offline ? '数据仅保存在当前浏览器' : A.gitError || errors.map(p => p.name + ' · ' + A.sources[p.id].error).join('\n')
       || stale.map(p => p.name + ' · ' + (repo(p.id).error || repo(p.id).message)).join('\n')
       || (A.connected ? 'Git 同步于 ' + date(A.connected,'full') : '');
-    $('#refresh').disabled = A.syncing;
+    const refresh = $('#refresh');
+    refresh.title = el.title;
+    refresh.disabled = A.syncing;
   };
   A.results = () => {
     const area = $('#results');
     if (!area) return;
+    A.hideTaskPreview();
     if (A.view === 'board') {
       const rows = A.filtered();
       area.innerHTML = boardBody(rows);
-      $('#counts').innerHTML = countText(rows);
+      A.syncSelection();
       $('#clear').hidden = !Object.values(A.filter).some(Boolean);
     } else if (A.view === 'git') area.innerHTML = gitBody();
     else if (A.view === 'log') area.innerHTML = logBody();
   };
   A.render = () => {
+    A.hideTaskPreview();
     if (A.pid && !A.activeProjects().some(p => p.id === A.pid)) A.pid = 0;
     for (const el of $$('nav [data-view]')) {
       if (el.dataset.view === A.view) el.setAttribute('aria-current','page');
       else el.removeAttribute('aria-current');
     }
     document.title = (A.view === 'projects' ? '' : (project(A.pid)?.name || '全部项目') + ' · ') + PAGES[A.view];
-    const offline = A.offline ? '<div class="notice">离线副本仅保存在此浏览器。使用“启动看板.cmd”连接 Git 和 AI 命令行。</div>' : '';
-    $('#main').innerHTML = offline + ({ board, git: gitPage, log: logPage, projects: projectPage })[A.view]();
+    $('#main').innerHTML = ({ board, git: gitPage, log: logPage, projects: projectPage })[A.view]();
+    A.syncSelection();
     A.syncLabel();
   };
   A.refreshView = () => {

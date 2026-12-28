@@ -3,12 +3,83 @@
   const { C, $, $$, h, task, project } = A;
   const panel = $('#panel');
   const prompt = $('#question');
+  const preview = $('#task-preview');
+  let previewCard, showTimer;
+
+  A.hideTaskPreview = () => {
+    clearTimeout(showTimer);
+    previewCard?.removeAttribute('aria-describedby');
+    previewCard?.removeEventListener('wheel', scrollPreview);
+    previewCard = null;
+    preview.hidden = true;
+    preview.replaceChildren();
+  };
+
+  // The floating layer lets clicks and drags reach the original card.
+  function scrollPreview(e) {
+    if (e.ctrlKey || e.shiftKey || !e.deltaY) return;
+    const before = preview.scrollTop;
+    const unit = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? preview.clientHeight : 1;
+    preview.scrollTop += e.deltaY * unit;
+    if (preview.scrollTop !== before) e.preventDefault();
+  }
+
+  function positionPreview(card) {
+    const box = card.getBoundingClientRect();
+    const margin = 12;
+    const width = Math.min(document.body.clientWidth - 2 * margin, Math.max(box.width, 264));
+    preview.style.width = width + 'px';
+    preview.style.padding = getComputedStyle(card).padding;
+    const right = document.body.clientWidth - width - margin;
+    const bottom = document.documentElement.clientHeight - preview.offsetHeight - margin;
+    preview.style.left = Math.max(margin, Math.min(box.left, right)) + 'px';
+    preview.style.top = Math.max(margin, Math.min(box.top, bottom)) + 'px';
+  }
+
+  function showPreview(card, delay = 0) {
+    A.hideTaskPreview();
+    if (A.selection) return;
+    previewCard = card;
+    showTimer = setTimeout(() => {
+      const t = task(card.dataset.id);
+      if (!t || !card.isConnected || A.drag || panel.open || prompt.open) return A.hideTaskPreview();
+      preview.innerHTML = A.taskPreview(t);
+      preview.hidden = false;
+      preview.scrollTop = 0;
+      positionPreview(card);
+      card.setAttribute('aria-describedby', preview.id);
+      if (preview.scrollHeight > preview.clientHeight) card.addEventListener('wheel', scrollPreview, {passive:false});
+    }, delay);
+  }
+  $('#main').addEventListener('pointerover', e => {
+    const card = e.target.closest('.task-card');
+    if (!card || card.contains(e.relatedTarget) || e.pointerType === 'touch' || e.buttons || A.drag) return;
+    showPreview(card, 160);
+  });
+  $('#main').addEventListener('pointerout', e => {
+    if (previewCard?.contains(e.target) && !previewCard.contains(e.relatedTarget)) A.hideTaskPreview();
+  });
+  $('#main').addEventListener('focusin', e => {
+    if (e.target.matches('.task-card:focus-visible')) showPreview(e.target);
+  });
+  $('#main').addEventListener('focusout', e => {
+    if (e.target === previewCard) A.hideTaskPreview();
+  });
+  document.addEventListener('scroll', e => {
+    if (previewCard && e.target !== preview) A.hideTaskPreview();
+  }, true);
+  window.addEventListener('resize', A.hideTaskPreview);
+  window.addEventListener('blur', A.hideTaskPreview);
+
   function navigate(view) {
+    A.selection = null;
     A.view = view;
+    A.showArchivedProjects = false;
     A.render();
     window.scrollTo(0,0);
   }
   function selectProject(pid) {
+    A.selection = null;
     A.pid = Number(pid);
     A.filter = A.cleanFilter();
     A.gitQuery = A.logQuery = '';
@@ -67,7 +138,18 @@
         break;
       case 'mode': A.mode = d.mode; A.filter.status = ''; A.render(); break;
       case 'sort': A.sort = d.by; A.results(); break;
-      case 'task': return A.openTask(Number(d.id));
+      case 'batch-start': A.selection = new Map(); A.render(); $('#select-all')?.focus(); break;
+      case 'batch-end': A.selection = null; A.render(); break;
+      case 'batch': return A.view === 'projects' ? A.manageProjects(d.op) : A.manageTasks(d.op);
+      case 'task': {
+        A.hideTaskPreview();
+        const id = Number(d.id);
+        if (!A.selection) return A.openTask(id);
+        if (A.selection.has(id)) A.selection.delete(id);
+        else A.selection.set(id, task(id).version);
+        A.syncSelection();
+        break;
+      }
       case 'add-task': {
         let p = pid || A.pid;
         let branch = d.branch;
@@ -79,12 +161,17 @@
         return A.openTask(0,{ p, branch, status:d.status });
       }
       case 'new-project': return A.openProject(0,d.host);
+      case 'project-archive-filter':
+        A.selection = null;
+        A.showArchivedProjects = !A.showArchivedProjects;
+        A.render();
+        break;
       case 'edit-project': return A.openProject(pid);
       case 'link-project': return A.linkProject(pid);
       case 'archive-project': return A.archiveProject(pid);
+      case 'delete-project': return A.deleteProject(pid);
       case 'connection': return A.openConnection(d.host);
       case 'goto-project': selectProject(pid); return navigate('board');
-      case 'goto-git': selectProject(pid); return navigate('git');
       case 'branch-tasks': return A.branchTasks(pid,d.branch);
       case 'trees': return A.openTrees(pid,d.branch);
       case 'compare': A.openCompare(pid,d.branch).catch(A.error); return;
@@ -95,6 +182,8 @@
   }
 
   document.addEventListener('click', e => {
+    const row = e.target.closest('[data-project-row]');
+    if (row && !e.target.closest('label')) return $('[data-select-project]',row).click();
     const el = e.target.closest('[data-do]');
     if (!el || el.disabled || prompt.open || A.drag) return;
     e.preventDefault();
@@ -103,6 +192,16 @@
   $('#main').addEventListener('change', e => {
     const el = e.target;
     if (el.id === 'project-select') return selectProject(el.value);
+    if (el.dataset.selectProject) {
+      const id = Number(el.dataset.selectProject);
+      if (el.checked) A.selection.set(id, project(id).version);
+      else A.selection.delete(id);
+      return A.syncSelection();
+    }
+    if (el.id === 'select-all') {
+      A.selection = new Map(el.checked ? A.selectable().map(t => [t.id, t.version]) : []);
+      return A.syncSelection();
+    }
     if (el.dataset.changeStatus) {
       const t = task(el.dataset.changeStatus);
       const target = el.value;
@@ -134,6 +233,7 @@
   document.addEventListener('dragstart', e => {
     const card = e.target.closest('.task-card[draggable=true]');
     if (!card) return;
+    A.hideTaskPreview();
     const t = task(card.dataset.id);
     A.drag = { t, from:card.closest('[data-drop]')?.dataset.branch };
     e.dataTransfer.effectAllowed = 'move';
@@ -159,13 +259,20 @@
   });
   document.addEventListener('dragend',endDrag);
   document.addEventListener('keydown', e => {
-    if (e.isComposing || prompt.open) return;
+    if (e.isComposing || prompt.open || $('#main').inert) return;
     if (panel.open) {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#panel-form').requestSubmit(); }
       return;
     }
+    if (e.key === 'Escape') {
+      if (A.selection) { A.selection = null; A.render(); }
+      return A.hideTaskPreview();
+    }
     if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
-    if (e.key === '/') { e.preventDefault(); $('.search')?.focus(); }
+    if (e.target === previewCard && preview.scrollHeight > preview.clientHeight && ['ArrowDown','ArrowUp'].includes(e.key)) {
+      e.preventDefault();
+      preview.scrollTop += e.key === 'ArrowDown' ? 48 : -48;
+    } else if (e.key === '/') { e.preventDefault(); $('.search')?.focus(); }
     else if (e.key.toLowerCase() === 'n' && A.view === 'board') { e.preventDefault(); A.openTask(); }
   });
 

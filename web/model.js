@@ -181,7 +181,12 @@
       last = e.id;
       return e;
     });
-    ensure(last === state.revision, '备份版本与末条记录不符');
+    // A hard delete advances the snapshot without leaving a history entry.
+    if (data.eventHead !== undefined) {
+      state.eventHead = number(data.eventHead, true);
+      ensure(state.eventHead < state.revision, '备份记录版本无效');
+    }
+    ensure(last === (state.eventHead ?? state.revision), '备份版本与末条记录不符');
     return state;
   }
   function checkVersion(row, action) {
@@ -225,10 +230,107 @@
     return changes.join('，');
   }
   function append(state, actor, kind, p, t, summary, note, now) {
+    delete state.eventHead;
     state.events.push({
       id: ++state.revision, time: now, actor, kind, projectId: p?.id || 0, taskId: t?.id || 0,
       title: t?.title || p?.name || '', summary, note
     });
+  }
+  // Match creation times as well as IDs. Imported boards can reuse the same numbers.
+  function purge(state, removedProjects, removedTasks = []) {
+    const targets = new Map(removedProjects.map(p => [p.id, p.created]));
+    const pids = new Set(state.projects.filter(p => targets.get(p.id) === p.created).map(p => p.id));
+    if (targets.size && !pids.size) return state;
+    const removed = new Map(targets.size ? [] : removedTasks.map(t => [t.id, t]));
+    const ids = new Set();
+    const tasks = state.tasks.filter(t => {
+      const old = removed.get(t.id);
+      if (!pids.has(t.projectId) && !(old && old.projectId === t.projectId && old.created === t.created)) return true;
+      ids.add(t.id);
+      return false;
+    });
+    if (!pids.size && !ids.size) return state;
+    const events = state.events.filter(e => !pids.has(e.projectId) && !ids.has(e.taskId));
+    return { ...state, revision: state.revision + 1, eventHead: events.at(-1)?.id || 0,
+      projects: state.projects.filter(p => !pids.has(p.id)), tasks, events };
+  }
+  function taskChanges(current, next, action) {
+    if (action.type === 'restore' || next === current) return { changed: [], removed: [], removedProjects: [] };
+    const kept = new Set(next.projects.map(p => p.id));
+    const removedProjects = current.projects.filter(p => !kept.has(p.id));
+    const old = new Set(current.tasks);
+    const changed = next.tasks.filter(t => !old.has(t));
+    if (next.tasks.length >= current.tasks.length) return { changed, removed: [], removedProjects };
+    const remaining = new Set(next.tasks.map(t => t.id));
+    const removed = current.tasks.filter(t => !remaining.has(t.id));
+    return { changed, removed, removedProjects };
+  }
+  function projectBatch(current, action, actor, note, now) {
+    const single = action.type !== 'project.batch';
+    const op = single ? (action.type === 'project.delete' ? 'delete' : 'toggle')
+      : choice(action.op, ['archive','restore','delete'], '批量操作');
+    const items = single ? [action] : list(action.items, 5000, '所选项目', item => object(item));
+    ensure(items.length, '请选择项目');
+    const indices = new Map(current.projects.map((p, i) => [p.id, i]));
+    const selected = new Set();
+    for (const item of items) {
+      const p = current.projects[indices.get(item.id)];
+      ensure(p && !selected.has(p), '项目不存在或重复，请重新选择', 409);
+      checkVersion(p, item);
+      ensure(single || op === 'delete' || p.archived === (op === 'restore'), '项目归档状态已变更，请重新选择', 409);
+      selected.add(p);
+    }
+    if (op === 'delete') {
+      ensure(current.revision === action.revision, '看板已更新，请核对项目任务后再删除', 409);
+      return purge(current, [...selected]);
+    }
+    const state = { ...current, projects: current.projects.slice(), events: current.events.slice() };
+    for (const old of selected) {
+      const p = { ...old, archived: !old.archived, version: old.version + 1, updated: now };
+      state.projects[indices.get(p.id)] = p;
+      append(state, actor, 'project.archive', p, null, p.archived ? '归档项目' : '恢复项目', note, now);
+    }
+    return state;
+  }
+  function taskBatch(current, action, actor, now) {
+    const single = action.type === 'task.delete';
+    const op = single ? 'delete' : choice(action.op, ['edit','archive','restore','delete'], '批量操作');
+    const items = single ? [action] : list(action.items, 100000, '所选任务', item => object(item));
+    ensure(items.length, '请选择任务');
+    const indices = new Map(current.tasks.map((t, i) => [t.id, i]));
+    const projects = new Map(current.projects.map(p => [p.id, p]));
+    const selected = new Set();
+    for (const item of items) {
+      const old = current.tasks[indices.get(item.id)];
+      ensure(old && !selected.has(old), '任务不存在或重复，请重新选择', 409);
+      checkVersion(old, item);
+      ensure(!projects.get(old.projectId).archived, '请先恢复项目');
+      ensure(op === 'delete' || old.archived === (op === 'restore'), '任务归档状态已变更，请重新选择', 409);
+      selected.add(old);
+    }
+    if (op === 'delete') return purge(current, [], [...selected]);
+    if (op === 'edit') {
+      const keys = Object.keys(object(action.data));
+      ensure(keys.length && keys.every(k => ['status','priority','role','owner','due'].includes(k)
+        && typeof action.data[k] === 'string'), '请选择有效的批量修改字段');
+      ensure(!keys.includes('owner') || keys.includes('role'), '请选择责任方');
+    }
+    const state = { ...current, tasks: current.tasks.slice(), projects: current.projects.slice(), events: current.events.slice() };
+    for (const old of selected) {
+      const t = { ...old, version: old.version + 1, updated: now };
+      let summary;
+      if (op === 'edit') {
+        Object.assign(t, taskFields({ ...old, ...action.data }));
+        summary = changed(old, t);
+        if (!summary) continue;
+      } else {
+        t.archived = op === 'archive';
+        summary = t.archived ? '归档任务' : '恢复任务';
+      }
+      state.tasks[indices.get(t.id)] = t;
+      append(state, actor, op === 'edit' ? 'task.edit' : 'task.archive', projects.get(t.projectId), t, summary, '', now);
+    }
+    return state.revision === current.revision ? current : state;
   }
   // Returns a new snapshot. A failed operation never mutates its input.
   function apply(current, action, now = new Date().toISOString()) {
@@ -236,10 +338,14 @@
     const actor = clean(action.actor ?? '人工', 100, '操作者', true);
     const note = clean(action.note ?? '', 20000, '记录内容', false, true);
     const kind = action.type;
+    if (kind === 'task.batch' || kind === 'task.delete') return taskBatch(current, action, actor, now);
+    if (['project.batch','project.archive','project.delete'].includes(kind)) return projectBatch(current, action, actor, note, now);
     if (kind === 'restore') {
       ensure(current.revision === action.revision, '数据已更新，请重新确认导入', 409);
       const restored = validate(action.data);
       restored.revision = Math.max(restored.revision, current.revision);
+      restored.nextTask = Math.max(restored.nextTask, current.nextTask);
+      restored.nextProject = Math.max(restored.nextProject, current.nextProject);
       // A stale task editor must never be able to overwrite a replacement snapshot.
       for (const row of restored.projects) row.version = Math.max(row.version, current.revision) + 1;
       for (const row of restored.tasks) row.version = Math.max(row.version, current.revision) + 1;
@@ -249,7 +355,7 @@
     const state = { ...current, projects: current.projects.slice(), tasks: current.tasks.slice(), events: current.events.slice() };
     const meta = { version: 1, archived: false, created: now, updated: now };
     let p, t, summary;
-    if (['project.add','project.edit','project.archive'].includes(kind)) {
+    if (kind === 'project.add' || kind === 'project.edit') {
       if (kind === 'project.add') {
         ensure(state.projects.length < 5000, '项目数量超出上限');
         p = { ...meta, id: state.nextProject++, ...projectFields(action.data) };
@@ -259,14 +365,9 @@
         const old = project(state, action.id);
         checkVersion(old, action);
         p = { ...old, version: old.version + 1, updated: now };
-        if (kind === 'project.archive') {
-          p.archived = !old.archived;
-          summary = p.archived ? '归档项目' : '恢复项目';
-        } else {
-          Object.assign(p, projectFields({ ...old, ...object(action.data) }));
-          ensure(!p.taskHead || p.path, '已接入工程任务，请保留 Git 路径');
-          summary = '更新项目设置';
-        }
+        Object.assign(p, projectFields({ ...old, ...object(action.data) }));
+        ensure(!p.taskHead || p.path, '已接入工程任务，请保留 Git 路径');
+        summary = '更新项目设置';
         state.projects[state.projects.indexOf(old)] = p;
       }
       ensure(!state.projects.some(other => other !== p && other.name.toLowerCase() === p.name.toLowerCase()), '项目名称已存在，请检查归档');
@@ -347,5 +448,5 @@
     return state;
   }
   return { STATUS, ROLE, PRIORITY, FORMAT, MAX_BYTES, BoardError, ensure, blank, ref, project, task, owner, code,
-    validate, apply, reconcile, taskFields, sourceFields, changed, append };
+    validate, apply, reconcile, taskFields, sourceFields, changed, append, purge, taskChanges };
 });

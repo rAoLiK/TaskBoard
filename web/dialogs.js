@@ -31,6 +31,7 @@
     const finish = value => {
       prompt.oncancel = null;
       prompt.close();
+      prompt.replaceChildren();
       resolve(value);
     };
     $('#no',prompt).onclick = () => finish(null);
@@ -102,7 +103,7 @@
 
   function branchEditor(p, list) {
     return `<div class="branch-editor">
-      <div class="field-label">关联分支<span class="subtle small">首项为开发分支</span></div>
+      <div class="field-label">关联分支</div>
       <div id="chosen-branches"></div>
       <div class="inline"><input name="branch" id="field-branch" list="branch-data" placeholder="选择或输入分支" aria-label="选择或输入分支" maxlength="512">
         <datalist id="branch-data">${optList(A.branchNames(p.id))}</datalist>
@@ -115,7 +116,7 @@
       return `<div class="chosen"><span class="mono split">${h(name)}</span>
         <span class="small subtle">${row ? row.worktree ? '已检出' : row.remote ? '远端跟踪' : '本地' :
           repo(A.editor.pid)?.kind === 'repo' ? '引用不存在' : ''}</span>${gap}
-        ${i ? button('main-ref','设为首项','link small','data-index="' + i + '"') : ''}
+        ${i ? button('main-ref','设为开发分支','link small','data-index="' + i + '"') : ''}
         ${button('remove-ref','移除','link small','data-index="' + i + '"')}</div>`;
     }).join('');
   }
@@ -207,11 +208,11 @@
     let footer;
     if (A.offline && p.taskHead) footer = '<span class="subtle">工程任务 · 离线只读</span>' + gap + cancel;
     else if (locked) footer = p.archived ? '<span class="subtle">请先在项目管理中恢复项目</span>' :
-      gap + button('archive-task','恢复任务','primary');
+      button('delete-task','删除','link danger') + gap + button('archive-task','恢复任务','primary');
     else if (!t) footer = cancel + gap + button('new-check','添加验收项','link') + submit('创建任务');
     else {
       const review = status === 'review', done = status === 'done';
-      footer = button('archive-task','归档','link') + gap +
+      footer = button('archive-task','归档','link') + button('delete-task','删除','link danger') + gap +
         (review ? button('return','退回修改') + button('approve','验收通过') :
           done ? button('reopen','重新打开') : button('assign','交给 AI') + button('submit-review','提交验收')) + submit('保存');
     }
@@ -244,6 +245,12 @@
   A.markStale = () => {
     const editor = A.editor;
     if (!editor?.id || !$('#stale')) return;
+    if (!task(editor.id) && !dirty && !prompt.open) {
+      close();
+      panel.replaceChildren();
+      A.toast('该任务已被移除');
+      return;
+    }
     $('#stale').hidden = task(editor.id)?.version === editor.version;
   };
   function collect() {
@@ -419,6 +426,134 @@
     A.render();
     A.toast(t.archived ? '任务已恢复' : '任务已归档，可在“已归档”中恢复');
   }
+
+  function confirmDelete(title, detail, linked, clear = false, names = '') {
+    const git = linked ? (clear ? '将清空对应仓库 board/tasks 分支中的 tasks.jsonl。' : '将从 board/tasks 中移除所选任务。') : '';
+    const keep = clear ? '保留工程目录、源代码和既有 Git 历史。' : linked ? '保留既有 Git 历史。' : '';
+    return A.ask(title, detail + '\n相关协作记录和自动备份中的对应内容也将清除，无法撤销。' + git + keep,
+      '永久删除', names ? `<p class="question-text">${h(names)}</p>` : '', true);
+  }
+  async function deleteTask() {
+    const t = A.editor.original;
+    if (!await confirmDelete('永久删除任务 ' + C.code(t.id) + '？', t.title, project(t.projectId).taskHead)) return;
+    await A.save({ type: 'task.delete', id: t.id, version: t.version });
+    close();
+    panel.replaceChildren();
+    A.render();
+    A.toast('任务已删除');
+  }
+
+  function batchFields(count) {
+    const keep = option('', '不修改');
+    const fields = `<div class="form-grid two batch-fields">
+      <label>状态${select('batch-status', keep + options(C.STATUS))}</label>
+      <label>优先级${select('batch-priority', keep + optList(C.PRIORITY))}</label>
+      <label>责任方${select('batch-role', keep + options(C.ROLE))}</label>
+      <label>负责人${input('batch-owner', '', 'maxlength="60" placeholder="可选" disabled')}</label>
+      <label>截止日${input('batch-due', '', 'type="date"')}</label>
+      <label class="inline-check check"><input type="checkbox" name="clear-due">清除截止日</label>
+    </div>`;
+    const reply = A.ask('批量修改 ' + count + ' 项任务', '', '应用修改', fields);
+    const form = $('#confirm-form');
+    const value = name => form.elements.namedItem(name);
+    const update = () => {
+      const role = value('batch-role').value;
+      value('batch-owner').disabled = !role || role === 'none';
+      value('batch-owner').placeholder = !role ? '不修改' : role === 'none' ? '清除负责人' : '留空则清除姓名';
+      if (value('batch-owner').disabled) value('batch-owner').value = '';
+      value('batch-due').disabled = value('clear-due').checked;
+      $('button[type=submit]', form).disabled = !role && !value('batch-status').value &&
+        !value('batch-priority').value && !value('batch-due').value && !value('clear-due').checked;
+    };
+    form.oninput = update;
+    update();
+    return reply;
+  }
+  function selectedRows() {
+    const rows = A.selectable().filter(row => A.selection.has(row.id));
+    C.ensure(rows.length && rows.length === A.selection.size && rows.every(row => A.selection.get(row.id) === row.version),
+      '所选内容已变更，请重新选择', 409);
+    return rows;
+  }
+  A.manageTasks = async op => {
+    const tasks = selectedRows();
+    const count = tasks.length;
+    const label = { edit:'修改', archive:'归档', restore:'恢复', delete:'删除' }[op];
+    const data = {};
+    if (op === 'edit') {
+      const answer = await batchFields(count);
+      if (!answer) return;
+      for (const name of ['status','priority','role','due']) {
+        if (answer['batch-' + name]) data[name] = answer['batch-' + name];
+      }
+      if (data.role) data.owner = answer['batch-owner']?.trim() || '';
+      if (answer['clear-due']) data.due = '';
+      const pending = tasks.filter(t => t.status !== 'done' && t.checks.some(c => !c.done)).length;
+      if (data.status === 'done' && pending && !await A.ask('验收项尚未全部勾选',
+        pending + ' 项任务仍有未勾选的验收项，仍要标为已完成？', '标为完成', '', true)) return;
+    } else {
+      const list = tasks.slice(0, 5).map(t => C.code(t.id) + '  ' + t.title).join('\n') + (count > 5 ? '\n…' : '');
+      const title = label + '所选 ' + count + ' 项任务？';
+      const confirmed = op === 'delete' ? await confirmDelete('永久' + title, list, tasks.some(t => project(t.projectId).taskHead))
+        : await A.ask(title, list, label, '', true);
+      if (!confirmed) return;
+    }
+    return saveBatch({ type: 'task.batch', op, data }, tasks, label);
+  };
+
+  async function saveBatch(action, rows, label) {
+    const projects = action.type === 'project.batch';
+    const unit = projects ? ' 个项目' : ' 项任务';
+    const count = rows.length;
+    const groups = new Map();
+    for (const row of rows) {
+      const p = projects ? row : project(row.projectId);
+      C.ensure(p, '所属项目已变更，请重新选择', 409);
+      // Archiving or restoring projects changes only the board. Git writes
+      // require one guarded transaction per independent task branch.
+      const key = p.taskHead && (!projects || action.op === 'delete') ? p.id : 0;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ id: row.id, version: row.version });
+    }
+    if (groups.size === 2 && groups.has(0)) {
+      const local = groups.get(0);
+      groups.delete(0);
+      const [pid] = groups.keys();
+      groups.set(pid, groups.get(pid).concat(local));
+    }
+    let completed = 0;
+    $('#main').inert = true;
+    try {
+      if (groups.size > 1) await A.load();
+      const proposed = C.apply(A.state, { ...action, items: [...groups.values()].flat() });
+      if (proposed === A.state) return A.toast('所选任务无需修改');
+      for (const [pid, items] of groups) {
+        try {
+          const progress = $('#selection-count');
+          C.ensure(progress && A.selection, '列表已更新，请重新选择', 409);
+          progress.textContent = '正在处理 ' + completed + '/' + count + unit;
+          await A.save({ ...action, items });
+          // Each purge advances the revision once. Do not silently include any
+          // unrelated changes that arrived after the deletion was confirmed.
+          if (projects && action.op === 'delete') action.revision++;
+          completed += items.length;
+          for (const item of items) A.selection?.delete(item.id);
+        } catch (error) {
+          A.render();
+          const part = groups.size > 1 ? '已处理 ' + completed + '/' + count + unit + '，' +
+            (project(pid)?.name || (projects ? '桌面项目' : '桌面任务')) + '处理失败。' : '';
+          throw new C.BoardError(part + error.message, error.status);
+        }
+      }
+    } finally {
+      $('#main').inert = false;
+    }
+    A.selection = null;
+    if (action.op === 'delete') panel.replaceChildren();
+    A.render();
+    A.toast('已' + label + ' ' + count + unit);
+    if (projects) A.refreshGit(true);
+  }
   A.openProject = (pid, hostName) => {
     const p = project(pid);
     const host = p?.host ?? hostName ?? '';
@@ -448,7 +583,7 @@
       const remote = !!val('host');
       field('path').required = remote;
       field('path').placeholder = remote ? '/home/user/work/project' : '本机绝对路径或相对看板目录的路径，可留空';
-      $('#connection-tip').textContent = p?.taskHead ? '任务保存到本地 board/tasks 分支。变更位置后需重新接入。'
+      $('#connection-tip').textContent = p?.taskHead ? '任务直接提交到' + (remote ? '服务器' : '本机') + '仓库的 board/tasks 分支。变更位置后需重新接入。'
         : '任务默认保存在桌面。可在项目管理中接入工程任务。';
     }
     updatePath();
@@ -494,6 +629,39 @@
     if (!await A.ask((p.archived ? '恢复' : '归档') + '项目 ' + p.name + '？',msg,p.archived ? '恢复' : '归档', '', true)) return;
     await A.save({ type: 'project.archive', id: p.id, version: p.version });
     A.render();
+    A.refreshGit(true);
+  };
+
+  function confirmProjects(projects, batch) {
+    const ids = new Set(projects.map(p => p.id));
+    const tasks = A.state.tasks.filter(t => ids.has(t.projectId));
+    const archived = tasks.filter(t => t.archived).length;
+    const title = batch ? '永久删除所选 ' + ids.size + ' 个项目？' : '永久删除项目“' + projects[0].name + '”？';
+    const detail = '将一并删除全部 ' + tasks.length + ' 项任务' + (archived ? '（含 ' + archived + ' 项已归档任务）' : '') + '。';
+    return confirmDelete(title, detail, projects.some(p => p.taskHead), true, batch ? projects.map(p => p.name).join('、') : '');
+  }
+  A.manageProjects = async op => {
+    const projects = selectedRows();
+    const action = { type: 'project.batch', op };
+    const label = { archive: '归档', restore: '恢复', delete: '删除' }[op];
+    if (op === 'delete') {
+      action.revision = A.state.revision;
+      if (!await confirmProjects(projects, true)) return;
+    } else {
+      const title = label + '所选 ' + projects.length + ' 个项目？';
+      const names = projects.map(p => p.name).join('、');
+      if (!await A.ask(title, names, label, '', true)) return;
+    }
+    return saveBatch(action, projects, label);
+  };
+  A.deleteProject = async pid => {
+    const p = project(pid);
+    const revision = A.state.revision;
+    if (!await confirmProjects([p], false)) return;
+    await A.save({ type: 'project.delete', id: pid, version: p.version, revision });
+    panel.replaceChildren();
+    A.render();
+    A.toast('项目已删除');
     A.refreshGit(true);
   };
 
@@ -559,6 +727,7 @@
         close();
         A.repos = {};
         A.pid = 0;
+        A.selection = null;
         A.filter = A.cleanFilter();
         A.view = 'board';
         A.render();
@@ -797,6 +966,7 @@
       case 'assign': case 'post-note': case 'approve': case 'return': case 'reopen':
       case 'submit-review': case 'handoff': return saveTask(op);
       case 'archive-task': return archiveTask();
+      case 'delete-task': return deleteTask();
       case 'reply': return fillReply();
       case 'discover': return A.discover();
       case 'choose-folder':

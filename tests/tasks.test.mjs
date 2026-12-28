@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { writeFile, readFile, rename } from 'node:fs/promises';
+import { writeFile, readFile, rename, readdir } from 'node:fs/promises';
 import { scratch } from './fixture.mjs';
 import { ROOT, Store } from '../lib/store.mjs';
 import { inspect } from '../lib/git.mjs';
-import { compact, linkProject, parseTasks, syncTasks, taskCode } from '../lib/task-sync.mjs';
+import { commitTasks, compact, linkProject, parseTasks, syncTasks, taskCode } from '../lib/task-sync.mjs';
 
 const file = 'board/tasks:tasks.jsonl';
 const title = "验证中文、'、反斜线 \\ 和多分支";
@@ -128,6 +128,83 @@ test('离线时显示缓存且拒绝写入，重连后仍以工程为准', async
   assert.deepEqual(await store.read(),before);
   await rename(away,path);
   assert.equal((await syncTasks(store)).sources[1].head,before.projects[0].taskHead);
+});
+
+test('批量写入及永久删除每次仅更新一次任务分支，清空后重新接入无旧任务', async t => {
+  const { store, git, view, project } = await fixture(t);
+  const before = [git('rev-parse','HEAD'), git('status','--porcelain'), git('write-tree')];
+  await store.update({type:'task.add',projectId:1,data:{title:'另一条任务'}});
+  await store.update({type:'task.add',projectId:1,data:{title:'历史任务'}});
+  await store.update({type:'task.archive',id:3,version:1});
+  const first = await linkProject(store,1,{init:true});
+  const initialHead = first.projects[0].taskHead;
+  const items = state => state.tasks.slice(0,2).map(({id,version})=>({id,version}));
+  const changed = await store.update({type:'task.batch',items:items(first),op:'edit',data:{priority:'P0',role:'ai',owner:'Codex'}});
+  assert.equal(git('rev-list','--count','board/tasks'),'2');
+  assert.deepEqual(view().map(t=>t.priority),['P0','P0','P2']);
+  const remove = {type:'task.batch',op:'delete',items:items(changed)};
+  await assert.rejects(()=>store.update({...remove,items:items(first)}),e=>e.status===409);
+  const remaining = await store.update(remove);
+  assert.equal(git('rev-list','--count','board/tasks'),'3');
+  assert.deepEqual(view().map(t=>t.repoId),[3]);
+  assert.ok(remaining.events.every(e=>!e.taskId || e.taskId===3));
+  assert.deepEqual((await syncTasks(store)).state,remaining);
+  assert.doesNotMatch(git('log','-1','--format=%s','board/tasks'), /另一条任务|验证中文/);
+  const archived = await store.update({type:'project.archive',id:1,version:remaining.projects[0].version});
+  const cache = join(store.dir,'git-cache.json');
+  await writeFile(cache,JSON.stringify({1:{name:project.name},2:{info:'keep'}}));
+  const clean = await store.update({type:'project.delete',id:1,version:archived.projects[0].version,revision:archived.revision});
+  assert.deepEqual(clean.projects,[]);
+  assert.deepEqual(clean.tasks,[]);
+  assert.deepEqual(clean.events,[]);
+  assert.deepEqual(JSON.parse(await readFile(join(store.dir,'task-access.json'),'utf8')),[]);
+  assert.deepEqual(JSON.parse(await readFile(cache,'utf8')),{2:{info:'keep'}});
+  assert.equal(git('show',file),'');
+  assert.equal(git('rev-list','--count','board/tasks'),'4');
+  assert.match(git('show',initialHead+':tasks.jsonl'),/历史任务/);
+  for (const name of await readdir(store.backups)) {
+    const saved = JSON.parse(await readFile(join(store.backups,name),'utf8'));
+    assert.deepEqual([saved.projects,saved.tasks,saved.events],[[],[],[]]);
+  }
+  await store.update({type:'project.add',data:project});
+  const relinked = await linkProject(store,2);
+  assert.deepEqual(relinked.tasks,[]);
+  assert.deepEqual([git('rev-parse','HEAD'), git('status','--porcelain'), git('write-tree')],before);
+});
+
+test('删除时保护被占用的工作树及自动备份，清理失败不提交 Git', async t => {
+  const { store, git, parent } = await fixture(t);
+  const s = await linkProject(store,1,{init:true});
+  const before = git('rev-parse','board/tasks');
+  const op = {type:'task.delete',id:1,version:1};
+  const dir = join(parent,'work');
+  git('worktree','add','--quiet',dir,'board/tasks');
+  await assert.rejects(()=>store.update(op),/工作树中编辑/);
+  assert.deepEqual(await store.read(),s);
+  assert.ok((await readdir(store.backups)).every(name=>name.endsWith('.json')));
+  const name = (await readdir(store.backups)).find(f=>f.startsWith('before-import-'));
+  assert.equal(JSON.parse(await readFile(join(store.backups,name),'utf8')).tasks.length,1);
+  git('worktree','remove',dir);
+  await writeFile(join(store.backups,'daily-2000-01-01.json'),'bad');
+  await assert.rejects(()=>store.update(op),/自动备份/);
+  assert.deepEqual(await store.read(),s);
+  assert.equal(git('rev-parse','board/tasks'),before);
+});
+
+test('已写入 Git 但没有收到响应时只能重试完全一致的删除，不能覆盖其他修改', async t => {
+  const { store, git, view } = await fixture(t);
+  await store.update({type:'task.add',projectId:1,data:{title:'保留'}});
+  const s = await linkProject(store,1,{init:true});
+  const head = await commitTasks(store,s.projects[0],[],[s.tasks[0]],false,false);
+  await assert.rejects(()=>store.update({type:'task.delete',id:2,version:1}),e=>e.status===409);
+  await assert.rejects(()=>store.update({type:'project.delete',id:1,version:s.projects[0].version,revision:s.revision}),
+    e=>e.status===409);
+  assert.deepEqual(await store.read(),s);
+  const done = await store.update({type:'task.delete',id:1,version:1});
+  assert.equal(done.projects[0].taskHead,head);
+  assert.equal(git('rev-list','--count','board/tasks'),'2');
+  assert.deepEqual(view().map(t=>t.title),['保留']);
+  assert.deepEqual((await syncTasks(store)).state,done);
 });
 
 test('独立命令行同步、领取、提交和验收均写入工程，保留接入前最新留言', async t => {

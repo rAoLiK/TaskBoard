@@ -27,7 +27,7 @@
   const A = window.Board = {
     C, $, $$, h, option, options, optList, date, today, offline, cleanFilter,
     state: C.blank(), repos: {}, sources: {}, profiles: [], info: {}, view: 'board', mode: 'status',
-    pid: 0, filter: cleanFilter(), gitQuery: '', remoteRefs: false, logQuery: '', logKind: '',
+    pid: 0, filter: cleanFilter(), selection: null, showArchivedProjects: false, gitQuery: '', remoteRefs: false, logQuery: '', logKind: '',
     sort: 'priority', syncing: false, online: true, drag: null, connected: '', gitError: '',
     activeProjects: () => A.state.projects.filter(p => !p.archived),
     project: id => A.state.projects.find(p => p.id === Number(id)),
@@ -148,34 +148,47 @@
     if (A.pid && !A.activeProjects().some(p => p.id === A.pid)) A.pid = 0;
   };
   A.save = async (action, endpoint = 'action') => {
+    let saved;
     if (offline) {
       C.ensure(endpoint === 'action' && action.type !== 'git.branch', '此项需要本地服务');
       const current = readFileState();
-      const pid = action.type === 'task.add' ? action.projectId : current.tasks.find(t => t.id === action.id)?.projectId;
-      if (action.type.startsWith('task.')) {
-        C.ensure(!C.project(current,pid).taskHead, '工程任务请通过“启动看板.cmd”写入，离线副本只供查阅');
-      }
       const state = C.apply(current, action);
+      const { changed, removed, removedProjects } = C.taskChanges(current, state, action);
+      const linked = new Set(current.projects.filter(p => p.taskHead).map(p => p.id));
+      C.ensure(!removedProjects.some(p => p.taskHead) && ![...changed, ...removed].some(t => linked.has(t.projectId)),
+        '工程任务请通过“启动看板.cmd”写入，离线副本只供查阅');
+      const backup = (removedProjects.length || removed.length) && localStorage.getItem(key + ':backup');
+      const clean = backup && C.purge(C.validate(JSON.parse(backup)), removedProjects, removed);
       try {
+        if (clean) localStorage.setItem(key + ':backup', JSON.stringify(clean));
         if (action.type === 'restore' && current.revision) localStorage.setItem(key + ':backup', JSON.stringify(current));
         localStorage.setItem(key, JSON.stringify(state));
       } catch {
         throw new Error('浏览器空间不足，请先导出备份，再使用本地服务');
       }
-      A.state = state;
+      saved = A.state = state;
     } else {
       let response;
       try { response = await request(endpoint, action); }
       catch (error) {
-        if (error.status === 409 && action.type?.startsWith('task.')) await A.refreshGit(true);
+        if (error.status === 409 && (action.type?.startsWith('task.') || action.type === 'project.delete'
+          || action.type === 'project.batch' && action.op === 'delete')) await A.refreshGit(true);
         throw error;
       }
       const { state } = response;
+      saved = state;
       if (state.revision >= A.state.revision) A.state = state;
       A.online = true;
-      return state.events.at(-1);
     }
-    return A.state.events.at(-1);
+    if (action.type === 'project.delete' || action.type === 'project.batch' && action.op === 'delete') {
+      for (const { id } of action.type === 'project.delete' ? [action] : action.items) {
+        delete A.repos[id];
+        delete A.sources[id];
+        if (A.pid === id) { A.pid = 0; A.filter = A.cleanFilter(); }
+        if (A.filter.branch.startsWith(id + ':')) A.filter.branch = '';
+      }
+    }
+    return saved.eventHead === undefined ? saved.events.at(-1) : undefined;
   };
 
   let syncId = 0;

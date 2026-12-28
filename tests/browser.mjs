@@ -7,12 +7,13 @@ import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { createApp, listen } from '../lib/server.mjs';
 import { ROOT, Store } from '../lib/store.mjs';
+import { linkProject } from '../lib/task-sync.mjs';
 import { scratch } from './fixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 const launch = process.env.BROWSER_PATH ? { executablePath: process.env.BROWSER_PATH } :
   { channel: process.env.BROWSER_CHANNEL || (process.platform === 'win32' ? 'msedge' : 'chrome') };
-const options = { ...launch, headless: true, args: ['--disable-background-networking'] };
+const options = { ...launch, headless: true, ignoreDefaultArgs: ['--hide-scrollbars'], args: ['--disable-background-networking'] };
 
 async function setup(t) {
   const { parent, path, git } = await scratch(t);
@@ -99,9 +100,212 @@ test('浏览器接入工程，桌面修改写入本地分支，AI 提交后保�
   assert.deepEqual(errors,[]);
 });
 
+test('三种视图多选、筛选、跨项目修改与归档，确认后永久删除任务和项目', {timeout:75000}, async t=>{
+  const { page, errors, loc, fill, select, click, act, button, confirm, closed, synced, store, path, git } = await setup(t);
+  await store.update({type:'project.add', data:{name:'工程项目',path}});
+  await store.update({type:'project.add', data:{name:'桌面项目'}});
+  await store.update({type:'task.add',projectId:1,data:{title:'多分支任务',branches:['main','feat/rtl']}});
+  await store.update({type:'task.add',projectId:1,data:{title:'工程任务二'}});
+  await store.update({type:'task.add',projectId:2,data:{title:'桌面任务三'}});
+  await linkProject(store,1,{init:true});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const cards = '.task-card[data-id="1"]';
+  const count = () => loc('#selection-count').innerText();
+  const batch = op => click('[data-do=batch][data-op=' + op + ']');
+  const finished = () => loc('[data-do=batch-start]').waitFor();
+  await button('批量管理');
+  assert.ok(await loc('[data-op=delete]').isDisabled());
+  await click(cards);
+  assert.equal(await count(),'已选 1 项');
+  assert.equal(await loc(cards).getAttribute('draggable'),'false');
+  assert.ok(await loc('#select-all').evaluate(el=>el.indeterminate));
+  await button('按分支');
+  assert.equal(await page.locator(cards+'[aria-pressed=true]').count(),2);
+  await click(cards);
+  assert.equal(await count(),'已选 0 项');
+  await click('#select-all');
+  assert.equal(await count(),'已选 3 项');
+  await button('列表');
+  await loc('#task-q').fill('多分支');
+  assert.equal(await count(),'已选 1 项');
+  await loc('#task-q').fill('');
+  assert.equal(await count(),'已选 1 项');
+  await click('.task-table tr[data-id="3"] .task-name');
+  assert.equal(await count(),'已选 2 项');
+  await batch('edit');
+  assert.ok(await loc('#question button[type=submit]').isDisabled());
+  await select('batch-status','doing'); await select('batch-priority','P1');
+  await select('batch-role','ai'); await fill('batch-owner','Codex'); await fill('batch-due','2027-02-02');
+  await confirm(); await finished();
+  const tasks = (await store.read()).tasks.sort((a,b)=>a.id-b.id);
+  assert.ok([tasks[0],tasks[2]].every(t=>t.status==='doing' && t.priority==='P1' && t.owner==='Codex' && t.due==='2027-02-02'));
+  assert.equal(tasks[1].version,1);
+  assert.match(git('show','board/tasks:tasks.jsonl'),/Codex/);
+  await loc('#priority-filter').selectOption('P1');
+  await act('batch-start'); await click('#select-all'); await batch('archive'); await confirm(); await finished();
+  assert.equal((await store.read()).tasks.filter(t=>t.archived).length,2);
+  await act('archive-filter'); await act('batch-start'); await click('#select-all');
+  await batch('restore'); await confirm(); await finished();
+  assert.equal((await store.read()).tasks.filter(t=>t.archived).length,0);
+  await act('archive-filter'); await button('按状态');
+  await act('batch-start'); await click(cards); await click('.task-card[data-id="3"]');
+  await batch('delete');
+  assert.match(await loc('#question').innerText(),/自动备份.*board\/tasks/);
+  await click('#no');
+  assert.equal((await store.read()).tasks.length,3);
+  assert.equal(await count(),'已选 2 项');
+  await batch('delete'); await confirm(); await finished();
+  assert.deepEqual((await store.read()).tasks.map(t=>t.id),[2]);
+  assert.doesNotMatch(git('show','board/tasks:tasks.jsonl'),/多分支任务/);
+  await act('task'); await act('delete-task'); await click('#no');
+  assert.ok(await loc('#panel').isVisible());
+  await act('delete-task'); await confirm(); await closed();
+  assert.equal(git('show','board/tasks:tasks.jsonl'),'');
+  assert.equal((await store.read()).events.filter(e=>e.taskId).length,0);
+  await button('项目管理'); await act('delete-project'); await click('#no');
+  assert.equal((await store.read()).projects.length,2);
+  await act('delete-project'); await confirm();
+  await page.waitForFunction(()=>!Board.project(1)); await synced();
+  await page.reload(); await button('项目管理');
+  assert.doesNotMatch(await loc('.project-table').innerText(),/工程项目/);
+  assert.deepEqual((await store.read()).projects.map(p=>p.name),['桌面项目']);
+  assert.deepEqual(errors,[]);
+});
+
+test('项目管理按当前和归档列表多选，确认前核对任务总数，恢复保留各任务原状态', {timeout:60000}, async t=>{
+  const { page, errors, loc, click, act, button, confirm, synced, store, path, git } = await setup(t);
+  for (const [i,name] of ['工程一','桌面项目','保留项目','旧项目'].entries()) {
+    await store.update({type:'project.add',data:{name,path:i===0 ? path : ''}});
+    await store.update({type:'task.add',projectId:i+1,data:{title:name+'的任务'}});
+  }
+  await store.update({type:'task.archive',id:1,version:1});
+  await store.update({type:'project.archive',id:4,version:1});
+  await linkProject(store,1,{init:true});
+  const original = git('rev-parse','board/tasks');
+  await page.reload(); await button('项目管理'); await synced();
+  const box = id => loc('[data-select-project="'+id+'"]');
+  const batch = op => click('[data-do=batch][data-op=' + op + ']');
+  const names = () => page.locator('.project-table tbody td:first-child').allInnerTexts();
+  const finish = async () => { await loc('[data-do=batch-start]').waitFor(); await synced(); };
+  await button('批量管理');
+  assert.equal(await page.locator('[data-select-project]').count(),3);
+  assert.equal(await page.locator('[data-do=edit-project],[data-do=delete-project]').count(),0);
+  assert.ok(await loc('[data-op=delete]').isDisabled());
+  await box(1).check();
+  await click('.project-table tbody tr:nth-child(2) .repo-path');
+  assert.ok(await box(2).isChecked());
+  assert.ok(await loc('#select-all').evaluate(el=>el.indeterminate));
+  assert.equal(await loc('#selection-count').innerText(),'已选 2 个项目');
+  await batch('archive'); await click('#no');
+  assert.ok(await box(1).isChecked());
+  await batch('archive'); await confirm(); await finish();
+  assert.deepEqual(await names(),['保留项目']);
+  await act('batch-start'); await click('#select-all'); await button('已归档项目');
+  assert.equal(await page.locator('#select-all').count(),0);
+  assert.deepEqual(await names(),['工程一','桌面项目','旧项目']);
+  await act('batch-start'); await click('#select-all'); await box(4).uncheck();
+  assert.equal(await page.locator('[data-op=archive]').count(),0);
+  await batch('restore'); await confirm(); await finish();
+  assert.deepEqual(await names(),['旧项目']);
+  assert.equal(git('rev-parse','board/tasks'),original);
+  assert.ok((await store.read()).tasks.find(t=>t.id===1).archived);
+  await button('返回项目列表');
+  await act('batch-start'); await click('#select-all'); await box(3).uncheck();
+  await page.setViewportSize({width:390,height:800});
+  assert.ok(await loc('.project-table').evaluate(el=>el.scrollWidth <= el.parentElement.clientWidth+1));
+  await batch('delete');
+  const text = await loc('#question').innerText();
+  assert.match(text,/2 个项目/);
+  assert.match(text,/2 项任务（含 1 项已归档任务）/);
+  assert.match(text,/工程一、桌面项目/);
+  assert.doesNotMatch(text,/保留项目|旧项目/);
+  await click('#no');
+  assert.equal((await store.read()).projects.length,4);
+  await batch('delete');
+  await store.update({type:'task.note',id:2,note:'确认期间的变更'});
+  await confirm();
+  await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('核对项目任务'));
+  assert.equal((await store.read()).projects.length,4);
+  assert.equal(git('rev-parse','board/tasks'),original);
+  await batch('delete'); await confirm(); await finish();
+  assert.deepEqual(await names(),['保留项目']);
+  assert.equal(git('show','board/tasks:tasks.jsonl'),'');
+  assert.deepEqual((await store.read()).tasks.map(t=>t.projectId),[3,4]);
+  await button('已归档项目'); await act('batch-start'); await click('#select-all');
+  await batch('delete'); await confirm(); await finish();
+  assert.deepEqual(await names(),['保留项目']);
+  assert.equal(await page.locator('[data-do=project-archive-filter]').count(),0);
+  assert.ok((await store.read()).events.every(e=>e.projectId===3));
+  await button('任务看板');
+  assert.equal(await page.locator('.task-card').count(),1);
+  assert.deepEqual(errors,[]);
+});
+
+test('跨仓库批量删除遇到冲突时显示进度，只重试未完成的任务', {timeout:60000}, async t=>{
+  const { page, errors, loc, click, act, confirm, synced, store, path, parent, git } = await setup(t);
+  const second = join(parent,'second');
+  const work = join(parent,'agent-work');
+  git('clone','-q',path,second);
+  for (const [i,root] of [path,second].entries()) {
+    await store.update({type:'project.add',data:{name:'测试项目'+i,path:root}});
+    await store.update({type:'task.add',projectId:i+1,data:{title:'测试任务'+i,priority:'P'+i}});
+    await linkProject(store,i+1,{init:true});
+  }
+  git('-C',second,'worktree','add','--quiet',work,'board/tasks');
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await act('batch-start'); await click('#select-all');
+  await click('[data-op=delete]'); await confirm();
+  await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('已处理 1/2'));
+  assert.equal(await loc('#selection-count').innerText(),'已选 1 项');
+  assert.deepEqual((await store.read()).tasks.map(t=>t.id),[2]);
+  const head = git('rev-parse','board/tasks');
+  assert.equal(git('show','board/tasks:tasks.jsonl'),'');
+  assert.match(git('-C',second,'show','board/tasks:tasks.jsonl'),/测试任务1/);
+  git('-C',second,'worktree','remove',work);
+  await click('[data-op=delete]'); await confirm();
+  await page.waitForFunction(()=>!Board.state.tasks.length);
+  assert.equal(git('rev-parse','board/tasks'),head);
+  assert.equal(git('-C',second,'show','board/tasks:tasks.jsonl'),'');
+  assert.equal((await store.read()).events.filter(e=>e.taskId).length,0);
+  for (const id of [1,2]) await store.update({type:'task.add',projectId:id,data:{title:'项目任务'+id}});
+  git('-C',second,'worktree','add','--quiet',work,'board/tasks');
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await click('[data-view=projects]'); await act('batch-start'); await click('#select-all');
+  await click('[data-op=delete]'); await confirm();
+  await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('已处理 1/2 个项目'));
+  assert.equal(await loc('#selection-count').innerText(),'已选 1 个项目');
+  assert.ok(await loc('[data-select-project="2"]').isChecked());
+  assert.deepEqual((await store.read()).projects.map(p=>p.id),[2]);
+  assert.equal(git('show','board/tasks:tasks.jsonl'),'');
+  assert.match(git('-C',second,'show','board/tasks:tasks.jsonl'),/项目任务2/);
+  git('-C',second,'worktree','remove',work);
+  await click('[data-op=delete]'); await confirm();
+  await page.waitForFunction(()=>!Board.state.projects.length);
+  assert.equal(git('-C',second,'show','board/tasks:tasks.jsonl'),'');
+  assert.deepEqual((await store.read()).events,[]);
+  assert.deepEqual(errors,[]);
+});
+
 test('真实浏览器完成任务、分支、多窗口、备份和迁移操作', {timeout:100000}, async t=>{
   const {page,ctx,errors,loc,click,fill,select,act,button,submit,confirm,closed,tab,synced,current,store,parent,path,git,url} = await setup(t);
   const card = '.task-card[data-id="1"]';
+  const preview = loc('#task-preview');
+  const cardPositions = () => page.locator('.task-card').evaluateAll(cards => cards.map(el => {
+    const {x,y,width,height} = el.getBoundingClientRect();
+    return [x,y,width,height];
+  }));
+  const hoverCard = async () => {
+    const before = await cardPositions();
+    await loc(card).hover();
+    await preview.waitFor();
+    assert.deepEqual(await cardPositions(),before);
+    assert.ok(await preview.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const source = document.querySelector('[aria-describedby="task-preview"]').getBoundingClientRect();
+      return box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight &&
+        box.left < source.right && box.right > source.left && box.top < source.bottom && box.bottom > source.top;
+    }));
+  };
   const launch = async()=>{await click(card); await loc('#panel[open]').waitFor();};
   const text = sel => loc(sel).innerText();
   const expected = async (label, check) => { await check(); console.log('  ✓ ' + label); };
@@ -113,7 +317,8 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await submit(); await closed(); await synced();
     assert.equal((await store.read()).projects[0].name, '测试 NoC');
     await page.waitForFunction(()=>Board.repo(1)?.branches.length === 2);
-    assert.ok((await text('#counts')).includes('0 项任务'));
+    assert.equal(await page.locator('.mast h1, #counts, .lane .count, .empty-lane').count(),0);
+    assert.equal(await page.locator('.kanban .lane').count(),4);
   });
   const title = '核对 RTL <demo> 与 DV 锁定';
   await expected('新建多分支任务并编辑两个验收项',async()=>{
@@ -143,6 +348,54 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await act('toggle-sha'); await submit(); await closed();
     assert.equal((await current()).commits.length,0);
   });
+  await expected('卡片常显五项，悬停或聚焦浮出任务详情，其他卡片保持原位',async()=>{
+    await page.mouse.move(0,0);
+    const fields = await loc(card).locator('span:not(:has(span))').allTextContents();
+    assert.deepEqual(fields,['#001','测试 NoC','P1',title,'feat/rtl\nmain']);
+    await hoverCard();
+    const content = await preview.innerText();
+    for (const value of [title,'feat/rtl\nmain','待处理','AI · Codex','确认旧版本与新版本的对照。','验收 0/2','读回提交','复核锁定']) {
+      assert.ok(content.includes(value),value);
+    }
+    assert.equal(await preview.locator('demo').count(),0);
+    assert.doesNotMatch(await text(card),/Codex|验收|确认旧版本/);
+    await page.mouse.move(0,0);
+    await preview.waitFor({state:'hidden'});
+    await loc('.lane-add[data-status=todo]').focus();
+    await page.keyboard.press('Tab');
+    await preview.waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await preview.isVisible(),false);
+    await page.keyboard.press('Enter');
+    await loc('#panel[open]').waitFor();
+    assert.equal(await loc('#field-owner').inputValue(),'Codex');
+    assert.equal(await loc('#field-description').inputValue(),'确认旧版本与新版本的对照。');
+    await page.keyboard.press('Escape'); await closed();
+  });
+  await expected('切换板块和任务标签时标题与导航不横移',async()=>{
+    const viewport = page.viewportSize();
+    const positions = selector => page.locator(selector).evaluateAll(items => items.map(el => {
+      const { x, width } = el.getBoundingClientRect();
+      return [x, width];
+    }));
+    await page.setViewportSize({width:1920,height:520});
+    const header = '.bar nav button, .pagehead';
+    const before = await positions(header);
+    for (const view of ['git','log','projects','board']) {
+      await click('nav [data-view="' + view + '"]');
+      assert.deepEqual(await positions(header),before,view);
+    }
+    await page.setViewportSize({width:390,height:800});
+    await launch();
+    const tabs = '#dialog-title, #field-title, .subtabs button';
+    const details = await positions(tabs);
+    for (const name of ['delivery','git','history','details']) {
+      await tab(name);
+      assert.deepEqual(await positions(tabs),details,name);
+    }
+    await page.keyboard.press('Escape'); await closed();
+    await page.setViewportSize(viewport);
+  });
   await expected('搜索、筛选、拖动变更状态、跨分支移动',async()=>{
     await loc('#task-q').fill('无此内容');
     assert.equal(await page.locator(card).count(),0);
@@ -155,6 +408,8 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     assert.equal((await current()).status,'doing');
     await button('按分支');
     assert.equal(await page.locator(card).count(),2);
+    assert.equal(await text(card + ' .card-title'),title);
+    await hoverCard();
     await loc('#show-empty').check();
     await loc('[data-branch="feat/rtl"] .task-card').dragTo(loc('td[data-branch="main"][data-drop=doing]'));
     await page.waitForFunction(()=>Board.task(1).branches.length===1);
@@ -272,11 +527,35 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     assert.match(await text('#results'),/恢复看板备份/);
     await loc('#log-q').fill('补充第二项');
     assert.match(await text('#results'),/退回修改/);
-    await button('项目管理'); await act('archive-project'); await confirm();
-    await page.waitForFunction(()=>Board.activeProjects().length===0);
+  });
+  await expected('项目管理默认隐藏归档项目，单独查看并恢复原项目及任务',async()=>{
+    const names = () => page.locator('.project-table tbody tr td:first-child').allInnerTexts();
+    const archiveLink = '[data-do=project-archive-filter]';
+    await button('项目管理');
+    assert.equal(await page.locator(archiveLink).count(),0);
     await act('archive-project'); await confirm();
-    await page.waitForFunction(()=>Board.activeProjects().length===1);
+    await page.waitForFunction(()=>Board.activeProjects().length===0);
+    assert.deepEqual(await names(),[]);
+    assert.match(await text('.empty'),/项目已全部归档/);
+    await button('已归档项目');
+    assert.deepEqual(await names(),['测试 NoC']);
+    await button('返回项目列表');
+    await act('new-project'); await fill('name','当前工程'); await submit(); await closed(); await synced();
+    assert.deepEqual(await names(),['当前工程']);
+    await button('已归档项目');
+    assert.deepEqual(await names(),['测试 NoC']);
+    assert.equal(await page.locator('[data-do=goto-project], [data-do=link-project]').count(),0);
     await button('任务看板');
+    assert.equal(await page.locator(card).count(),0);
+    await button('项目管理');
+    assert.deepEqual(await names(),['当前工程']);
+    await button('已归档项目');
+    await act('archive-project'); await confirm();
+    await page.waitForFunction(()=>Board.activeProjects().length===2);
+    assert.deepEqual(await names(),['测试 NoC','当前工程']);
+    assert.equal(await page.locator(archiveLink).count(),0);
+    await button('任务看板');
+    assert.equal(await page.locator(card).count(),1);
   });
   await expected('小屏、键盘与静态 HTML 离线模式',async()=>{
     for (const width of [1440,1024,768,390,320]) {
@@ -294,6 +573,31 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await page.reload(); await loc('.task-card').waitFor();
     assert.match(await text('.task-card'),/离线任务/);
     await click('.task-card'); await act('close'); await closed();
+    await page.evaluate(()=>localStorage.setItem(Board.storage+':backup',JSON.stringify(Board.state)));
+    await act('batch-start'); await click('#select-all');
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+    await click('[data-op=delete]'); await confirm();
+    await page.waitForFunction(()=>!Board.state.tasks.length);
+    await page.reload(); await act('batch-start');
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem(Board.storage+':backup')).tasks.length),0);
+    await button('项目管理'); await act('delete-project'); await confirm();
+    await page.waitForFunction(()=>!Board.state.projects.length);
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem(Board.storage+':backup')).events.length),0);
+    await page.evaluate(()=>{
+      let state = Board.state;
+      for (const name of ['离线甲','离线乙','工程只读']) {
+        state = Board.C.apply(state,{type:'project.add',data:{name,path:'/mock/'+name}});
+      }
+      state.projects.at(-1).taskHead = 'a'.repeat(40);
+      localStorage.setItem(Board.storage,JSON.stringify(state));
+      localStorage.setItem(Board.storage+':backup',JSON.stringify(state));
+    });
+    await page.reload(); await button('项目管理'); await act('batch-start'); await click('#select-all');
+    assert.ok(await loc('[data-op=delete]').isDisabled());
+    await page.getByRole('checkbox',{name:'工程只读'}).uncheck();
+    await click('[data-op=delete]'); await confirm();
+    await page.waitForFunction(()=>Board.state.projects.length===1);
+    assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem(Board.storage+':backup')).projects.map(p=>p.name)),['工程只读']);
   });
   assert.deepEqual(errors,[]);
 });
