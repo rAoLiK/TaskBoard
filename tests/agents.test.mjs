@@ -8,7 +8,7 @@ import { agentCode, createRunner } from '../lib/agents.mjs';
 import { streamEntry } from '../lib/connections.mjs';
 import { agentArgs, agentEvent, readReport } from '../lib/agent-worker.mjs';
 import { Store } from '../lib/store.mjs';
-import { linkProject } from '../lib/task-sync.mjs';
+import { linkProject, installWorktreeEntries } from '../lib/task-sync.mjs';
 import { comparison, inspectOne } from '../lib/connections.mjs';
 import text from '../web/handoff.js';
 import { createApp, listen } from '../lib/server.mjs';
@@ -196,6 +196,7 @@ test('首次使用未检出的开发分支创建独立工作树，工程任务�
   const { store, path, git, prepare, runner, current } = await fixture(t, testAgent('write', 500),
     { branches: ['feat/rtl','main'], model:'gpt-6.2-sol', effort:'high', description: '测试引号"; echo $PATH | & <>' });
   await linkProject(store, 1, { init: true });
+  await installWorktreeEntries(store,1);
   await writeFile(join(path, 'file.txt'), '人工改动');
   const source = () => JSON.parse(git('show','board/tasks:tasks.jsonl'));
   const plan = await prepare();
@@ -229,6 +230,8 @@ test('首次使用未检出的开发分支创建独立工作树，工程任务�
   assert.match(content, /人工复核/);
   assert.match(content, /\$PATH/);
   assert.equal(git('-C',plan.cwd,'branch','--show-current'), 'feat/rtl');
+  assert.match(await readFile(join(plan.cwd,'AGENTS.md'),'utf8'),/git show refs\/board\/guide:TASKS\.md/);
+  assert.match(await readFile(join(plan.cwd,'CLAUDE.md'),'utf8'),/@AGENTS\.md/);
   assert.equal(git('branch','--show-current'), 'main');
   assert.equal(await readFile(join(path,'file.txt'),'utf8'), '人工改动');
   await assert.rejects(prepare(), /未阻塞/);

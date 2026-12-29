@@ -29,7 +29,7 @@ node board.mjs serve
 
 1. 在 **项目管理** 里添加工程根目录，每个仓库只添加一次。已有的关联工作树共享任务。普通目录和未接入的项目仍使用桌面数据。
 2. 选择 **接入任务**。已有 `board/tasks` 时用空项目读取。首次使用可新建任务分支，写入该项目当前的桌面任务。接入前请确认目录，工程已有任务分支时程序拒绝覆盖。
-3. 要让独立开发会话维护任务，把[固定入口](templates/AGENTS.md)合并到工作分支根目录的 `AGENTS.md`，保留原有说明。在根目录 `CLAUDE.md` 内用 `@AGENTS.md` 引入，或在已有的 `.claude/CLAUDE.md` 内用 `@../AGENTS.md` 引入。[Antigravity 支持直接读取 AGENTS.md](https://antigravity.google/docs/rules/)。已有入口的分支后续不必重复复制规范。
+3. 要让独立开发会话维护任务，可按下文启用工作树自动补齐，也可将[固定入口](templates/AGENTS.md)合并到工作分支根目录的 `AGENTS.md`，保留原有说明。在根目录 `CLAUDE.md` 内用 `@AGENTS.md` 引入，或在已有的 `.claude/CLAUDE.md` 内用 `@../AGENTS.md` 引入。[Antigravity 支持直接读取 AGENTS.md](https://antigravity.google/docs/rules/)。已有入口的分支后续不必重复复制规范。
 
 桌面命令与网页等效。`--init` 只用于首次创建。已有任务分支时省略它。
 
@@ -50,6 +50,19 @@ node board.mjs sync
 ~~~sh
 node board.mjs upgrade-guide --project MyProject --branch main --branch demo
 ~~~
+
+### 自动补齐工作树入口
+
+对已接入且未归档的项目，可在看板目录按项目启用。SSH 工程在实际仓库所在的主机上安装。
+
+~~~sh
+node board.mjs install-entries --project MyProject
+~~~
+
+- 命令检查该仓库中已检出的开发工作树，包括分离 HEAD，补上缺失的 `AGENTS.md` 和引用它的 `CLAUDE.md`。已有自定义入口、已跟踪但缺失的文件、符号链接及锁定或不可用的工作树会保留。出现提示时先核对对应目录。`board/tasks` 不添加入口。
+- 安装仅作用于此本地仓库。普通 `git worktree add` 通过仓库的 [`post-checkout` 钩子](https://git-scm.com/docs/githooks#_post_checkout)补齐入口，已有其他钩子或自定义 `core.hooksPath` 时拒绝替换。看板创建工作树时仍禁用 Git 钩子，会在首次执行前直接补齐。外部工具跳过钩子时，下一次看板刷新或 `node board.mjs sync` 会再次检查已检出的工作树。
+- 生成的入口以 `<!-- taskboard: local worktree entry -->` 开头。仓库 `info/exclude` 中的 `/AGENTS.md` 和 `/CLAUDE.md` 规则对各工作树根目录同名的未跟踪文件生效，包含安装前已有的本地文件。已跟踪的文件仍由 Git 正常管理。需要随代码版本管理的自定义约定，请自行核对后显式添加。不要只在被忽略的文件里保存重要内容。
+- 安装不会提交或推送开发分支。入口指向仓库共享的 `refs/board/guide:TASKS.md`，后续规范更新随看板同步。归档暂停看板同步，已经安装的本地钩子仍随仓库保留。新克隆或重新绑定目录需单独启用。已经运行的独立对话需要重新读取共享规范。
 
 ### 工程内数据
 

@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import core from './web/model.js';
 import text from './web/handoff.js';
 import { Store, decode } from './lib/store.mjs';
-import { syncTasks, linkProject, guideTemplate, scheduleEntryUpgrade } from './lib/task-sync.mjs';
+import { syncTasks, linkProject, guideTemplate, scheduleEntryUpgrade, installWorktreeEntries } from './lib/task-sync.mjs';
 import { localPath, portablePath } from './lib/git.mjs';
 import { inspectOne, comparison, profiles, configure, discover } from './lib/connections.mjs';
 import { serviceCommand } from './lib/service.mjs';
@@ -21,6 +21,7 @@ const HELP = [
   'link --project 名称 [--init]          接入已有任务，--init 新建本地任务分支',
   'sync [--project 名称]                汇总工程任务',
   'guide                               查看工程任务维护规范',
+  'install-entries --project 名称         为指定活跃项目安装工作树规范入口和本地检出钩子',
   'upgrade-guide --project 名称 --branch 分支   一次性更新指定分支的原版入口',
   'project <名称> [--host 连接名] [--path 目录] [--base main]',
   'connections | connect <连接名> --target SSH别名 [--fallback 备用别名]',
@@ -106,6 +107,14 @@ async function main() {
   if (cmd === 'guide') {
     const text = await guideTemplate();
     emit({text},text);
+    return;
+  }
+  if (cmd === 'install-entries') {
+    ensure(v.project,'请指定要启用工作树入口的项目');
+    const p = projectFor(state,v.project);
+    const rows = await installWorktreeEntries(store,p.id);
+    emit(rows,rows.map(r=>[p.name,r.branch,r.created.join('、') || '未新增',...r.warnings].join(' · ')).join('\n'));
+    if (rows.some(r=>r.warnings.length)) process.exitCode = 1;
     return;
   }
   if (cmd === 'upgrade-guide') {
