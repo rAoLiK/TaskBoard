@@ -25,9 +25,42 @@
     const shift = Math.floor(hue / 8) % 5;
     return `data-theme="${hue % 8}"` + (shift ? ` data-shift="${shift}"` : '');
   };
+  // Start with blue, ochre, green and berry. Each further round fills
+  // the gaps between existing hues instead of repeating a fixed palette.
+  function branchHue(index) {
+    let hue = 248;
+    for (let step = 180; index; step /= -2, index >>>= 1) {
+      if (index & 1) hue += step;
+    }
+    return hue % 360;
+  }
+  const palettes = new Map();
+  let themedTasks, themedRepos;
+  function branchColor(id, name) {
+    if (!palettes.has(id)) palettes.set(id, new Map([['main',branchHue(0)]]));
+    const colors = palettes.get(id);
+    if (!colors.has(name)) colors.set(name, branchHue(colors.size));
+    return colors.get(name);
+  }
+  function branchTheme(id, name) {
+    // Allocate from the full snapshot, never the filtered or sorted view.
+    // Task colors must not depend on which Git refs have loaded yet.
+    if (themedTasks !== A.state.tasks || themedRepos !== A.repos) {
+      palettes.clear();
+      for (const t of A.state.tasks) {
+        for (const branch of [...t.branches].sort()) branchColor(t.projectId,branch);
+      }
+      for (const p of A.state.projects) {
+        for (const b of repo(p.id)?.branches || []) branchColor(p.id,b.name);
+      }
+      themedTasks = A.state.tasks;
+      themedRepos = A.repos;
+    }
+    return `data-theme="branch" data-hue="${branchColor(Number(id),name)}"`;
+  }
   function theme(id, branch) {
-    // History badges pass a ref name, including an empty one for detached HEAD.
-    if (!id || branch !== undefined) return '';
+    if (!id) return '';
+    if (branch !== undefined) return branch ? branchTheme(id, branch) : '';
     const color = project(id)?.color;
     return A.defaultTheme(id) + (color ? ` data-color="${h(color)}"` : '');
   }
@@ -43,6 +76,7 @@
     return luminance <= .135 ? hex : `color-mix(in srgb-linear, ${hex} ${13.5 / luminance}%, black)`;
   }
   A.paintThemes = root => {
+    for (const el of $$('[data-hue]',root)) el.style.setProperty('--base-hue',el.dataset.hue);
     for (const el of $$('[data-color]',root)) {
       const value = el.dataset.color;
       el.style.setProperty('--chosen',value);
@@ -204,13 +238,14 @@
   function branchLabel(t, view) {
     const [first, ...others] = t.branches;
     if (!first) return view === 'list' ? '<span class="subtle">未关联分支</span>' : '';
+    const color = theme(t.projectId,first);
     if (view === 'preview') {
-      const related = others.map(b => `\n<bdi>${h(b)}</bdi>`).join('');
-      return `<span class="branch-name mono">${h(first)}${related}</span>`;
+      const related = others.map(b => `\n<bdi ${theme(t.projectId,b)}>${h(b)}</bdi>`).join('');
+      return `<span class="branch-name mono" ${color}>${h(first)}${related}</span>`;
     }
     const title = view === 'list' ? ` title="${h(t.branches.join(' · '))}"` : '';
     const more = others.length ? `<span class="more">+${others.length}</span>` : '';
-    return `<span class="branch-name mono"${title}><bdi>${h(first)}</bdi>${more}</span>`;
+    return `<span class="branch-name mono" ${color}${title}><bdi>${h(first)}</bdi>${more}</span>`;
   }
   const ring = '<circle cx="10" cy="10" r="8"/>';
   const marks = {
@@ -445,8 +480,8 @@
       ${statuses.map(([,text]) => `<th>${text}</th>`).join('')}</tr></thead><tbody>
       ${groups.map(({p,name,group}) => `<tr><th scope="row"><span ${theme(p.id)}>${h(p.name)}</span>
         ${name && A.branch(p.id,name)?.hash ?
-          `<button class="link mono split" data-do="compare" data-p="${p.id}" data-branch="${h(name)}"><bdi>${h(name)}</bdi></button>` :
-          `<span class="mono split branch-name">${h(name || '未关联分支')}</span>`}</th>
+          `<button class="link mono split" data-do="compare" data-p="${p.id}" data-branch="${h(name)}"><bdi ${theme(p.id,name)}>${h(name)}</bdi></button>` :
+          `<span class="mono split branch-name" ${theme(p.id,name)}>${h(name || '未关联分支')}</span>`}</th>
         ${statuses.map(([status]) => `<td data-drop="${status}" data-p="${p.id}" data-branch="${h(name)}">
           <div class="stack">${group.filter(t => t.status === status).map(t => card(t,true)).join('')}</div></td>`).join('')}
       </tr>`).join('')}</tbody></table></div>`;
@@ -560,7 +595,7 @@
           const tree = r.worktrees.find(t => !b.remote && t.branch === b.name);
           const attrs = `data-p="${p.id}" data-branch="${h(b.name)}"${!b.hash || r.stale ? ' disabled' : ''}`;
           return `<tr><td class="ref-cell">
-            <button type="button" class="link mono split" data-do="branch-tasks" data-p="${p.id}" data-branch="${h(b.name)}"><bdi>${h(b.name).replaceAll('/','/<wbr>')}</bdi></button>
+            <button type="button" class="link mono split" data-do="branch-tasks" data-p="${p.id}" data-branch="${h(b.name)}"><bdi ${theme(p.id,b.name)}>${h(b.name).replaceAll('/','/<wbr>')}</bdi></button>
             <div class="ref-info">${[b.active ? '当前' : '', b.name === r.base ? '基线' : '', b.remote ? '远端跟踪' : '',
               b.tracking ? h(b.tracking) : '', b.active && (r.ahead || r.behind) ? '领先 ' + r.ahead + ' / 落后 ' + r.behind : ''].filter(Boolean).join(' · ')}</div></td>
             <td>${tree ? `<button class="link nowrap${tree.dirty ? ' dirty' : ''}" data-do="trees" data-p="${p.id}" data-branch="${h(b.name)}">${tree.warning || tree.prunable ? '不可用' : tree.dirty ? tree.dirty + ' 项变更' : '干净'}</button>` : '—'}</td>
@@ -653,7 +688,7 @@
             ${taskError ? `<div class="danger small">任务缓存 · ${h(taskError)}</div>` : ''}
             ${!inArchive && p.taskHead && A.sources[p.id]?.guideError ? `<div class="danger small">规范同步失败 · ${h(A.sources[p.id].guideError)}</div>` : ''}
             ${!inArchive && p.taskHead && A.sources[p.id]?.warning ? `<div class="dirty small">${h(A.sources[p.id].warning)}</div>` : ''}</td>
-          <td data-label="比较基线"><span class="mono">${h(p.base || r?.base || '自动')}</span></td>
+          <td data-label="比较基线"><span class="mono" ${theme(p.id,p.base || r?.base || '')}>${h(p.base || r?.base || '自动')}</span></td>
           ${inArchive ? '' : `<td data-label="Git 状态">${repoStatus(p,r)}${gitError ? `<div class="danger small">${h(gitError)}</div>` : ''}</td>`}
           <td data-label="未完成 / 全部">${tasks.filter(t => t.status !== 'done').length} / ${tasks.length}</td>
           ${A.selection ? '' : `<td class="nowrap"><button class="link" data-do="edit-project" data-p="${p.id}">设置</button>

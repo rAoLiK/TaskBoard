@@ -4,7 +4,7 @@
   const panel = $('#panel');
   const prompt = $('#question');
   const preview = $('#task-preview');
-  let previewCard, showTimer;
+  let previewCard, previewNumber, showTimer;
 
   // Appearance is a browser preference, independent of board data and backups.
   function setupAppearance() {
@@ -44,8 +44,8 @@
   A.hideTaskPreview = () => {
     clearTimeout(showTimer);
     previewCard?.removeAttribute('aria-describedby');
-    previewCard?.removeEventListener('wheel', scrollPreview);
-    previewCard = null;
+    previewNumber?.removeEventListener('wheel', scrollPreview);
+    previewCard = previewNumber = null;
     preview.hidden = true;
     preview.replaceChildren();
   };
@@ -71,10 +71,11 @@
     preview.style.top = Math.max(margin, Math.min(box.top, bottom)) + 'px';
   }
 
-  function showPreview(card, delay = 0) {
+  function showPreview(card, number) {
     A.hideTaskPreview();
     if (A.selection) return;
     previewCard = card;
+    previewNumber = number;
     showTimer = setTimeout(() => {
       const t = task(card.dataset.id);
       if (!t || !card.isConnected || A.drag || panel.open || prompt.open) return A.hideTaskPreview();
@@ -84,16 +85,17 @@
       preview.scrollTop = 0;
       positionPreview(card);
       card.setAttribute('aria-describedby', preview.id);
-      if (preview.scrollHeight > preview.clientHeight) card.addEventListener('wheel', scrollPreview, {passive:false});
-    }, delay);
+      if (preview.scrollHeight > preview.clientHeight) number?.addEventListener('wheel', scrollPreview, {passive:false});
+    }, number ? 160 : 0);
   }
   $('#main').addEventListener('pointerover', e => {
-    const card = e.target.closest('.task-card');
-    if (!card || card.contains(e.relatedTarget) || e.pointerType === 'touch' || e.buttons || A.drag) return;
-    showPreview(card, 160);
+    const number = e.target.closest('.task-card .card-head > .id');
+    if (!number || number.contains(e.relatedTarget) || e.pointerType === 'touch' || e.buttons || A.drag) return;
+    showPreview(number.closest('.task-card'), number);
   });
   $('#main').addEventListener('pointerout', e => {
-    if (previewCard?.contains(e.target) && !previewCard.contains(e.relatedTarget)) A.hideTaskPreview();
+    const source = previewNumber || previewCard;
+    if (source?.contains(e.target) && !source.contains(e.relatedTarget)) A.hideTaskPreview();
   });
   $('#main').addEventListener('focusin', e => {
     if (e.target.matches('.task-card:focus-visible')) showPreview(e.target);

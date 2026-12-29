@@ -433,6 +433,7 @@ main.frame { padding-top: 22px; padding-bottom: 50px; }
 .batch-bar button.danger:not(:disabled):hover, button.link.danger:not(:disabled):hover { color: var(--danger-hover); }
 .card-head { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--secondary); }
 .card-head :is(.id, .priority) { flex: none; }
+.task-card:not([aria-pressed]) .card-head > .id:hover { color: var(--link); }
 .card-project {
   min-width: 0; padding: 0 5px; font-weight: 600; border-radius: 2px;
   background: color-mix(in srgb, currentColor var(--label-tint), transparent);

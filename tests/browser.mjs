@@ -96,6 +96,12 @@ test('会话按项目跨阶段折叠，悬停不弹窗，原列展开、按匹�
   assert.doesNotMatch(await loc(group).innerText(),/检索记录/);
   await summary.hover(); await page.waitForTimeout(250);
   assert.ok(await loc('#task-preview').isHidden());
+  const member = loc(group+' .task-card');
+  await member.locator('.card-head > .id').hover();
+  await loc('#task-preview').waitFor();
+  assert.match(await loc('#task-preview').innerText(),/迭代计划/);
+  await member.locator('.card-title').hover();
+  await loc('#task-preview').waitFor({state:'hidden'});
   await summary.click();
   const search = loc('#task-q');
   await click('.lane.todo .lane-toggle');
@@ -170,10 +176,9 @@ test('提交历史绘制分支树，支持搜索、文件统计、定位父提�
   await sameStyle('.git-table th','.history-columns','fontSize','fontWeight','backgroundColor','borderBottomColor');
   await sameStyle('#git-q','#history-q','fontSize','borderRadius','borderColor','backgroundColor');
   const branchName = name => `.git-table .ref-cell [data-branch="${name}"] bdi, .git-table .ref-cell [data-branch="${name}"]:not(:has(bdi))`;
-  await sameStyle(branchName('main'),branchName('feat/rtl'),'color');
-  assert.equal(await page.locator('.history-ref[data-theme]').count(),0);
+  assert.notDeepEqual(await styles(branchName('main'),['color']),await styles(branchName('feat/rtl'),['color']));
   await sameStyle(branchName('main'),'.history-row .history-ref.head','color','fontFamily');
-  await sameStyle(branchName('feat/rtl'),'.history-row .history-ref.local','color','fontFamily');
+  await sameStyle(branchName('feat/rtl'),'.history-row .history-ref.local:has-text("feat/rtl")','color','fontFamily');
   await sameStyle('.git-table [data-do=compare]','.history-detail-head [data-do=copy-value]','color');
   assert.equal(await page.locator('.history-graph > g[transform]').count(),4);
   assert.equal(await page.locator('.history-graph path').count(),6);
@@ -396,7 +401,7 @@ test('指派 AI 后确认执行，刷新进度并由人工验收', { timeout: 45
   assert.equal((await current()).status,'doing');
   assert.equal(await loc('#field-title').isDisabled(),true);
   await act('close'); await closed();
-  await page.reload(); await loc('.task-card').hover();
+  await page.reload(); await loc('.task-card .card-head > .id').hover();
   await loc('#task-preview [data-run]').waitFor();
   await act('task');
   await loc('#panel [data-run]').waitFor();
@@ -462,6 +467,8 @@ test('简短确认无空白正文，取消保留草稿，执行和验收只显�
   await store.update({type:'task.add',projectId:1,data:{...data,title:'检查交付',status:'review',result:'完成'}});
   await store.update({type:'task.add',projectId:1,data:{...data,title:'检查工作树'}});
   await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const color = selector => loc(selector).evaluate(el=>getComputedStyle(el).color);
+  const mainColor = await color('.task-card .branch-name');
   await click('.task-card[data-id="1"]');
   await fill('title','草稿');
   await act('close');
@@ -487,6 +494,7 @@ test('简短确认无空白正文，取消保留草稿，执行和验收只显�
   await click('.task-card[data-id="1"]'); await act('ai-review');
   const firstRow = loc('#review-plan .run-plan dd');
   assert.equal(await firstRow.innerText(),'gpu-host');
+  assert.equal(await color('#review-plan .run-plan bdi'),mainColor);
   assert.match(await loc('#review-plan').innerText(),/main（基线） · 1234567890/);
   assert.doesNotMatch(await loc('#review-plan').innerText(),/比较基线/);
   assert.equal(await loc('#no').innerText(),'取消');
@@ -495,13 +503,16 @@ test('简短确认无空白正文，取消保留草稿，执行和验收只显�
   await page.selectOption('#review-agent','Claude');
   assert.equal(await firstRow.innerText(),'计算节点（gpu-host）');
   assert.match(await loc('#review-plan').innerText(),/比较基线\s*release/);
+  assert.notEqual(await color('#review-plan .run-plan bdi:has-text("release")'),mainColor);
   await click('#no'); await act('close'); await closed();
   host = 'GPU-HOST';
   await click('.task-card[data-id="2"]'); await act('start-run');
   assert.equal(await loc('#question .run-plan dd').innerText(),'Codex · GPU-HOST');
+  assert.equal(await color('#question .run-plan bdi'),mainColor);
   await click('#no'); await act('close'); await closed();
   await act('batch-start'); await click('#select-all'); await click('[data-op=ai-review]');
   assert.equal(await loc('[data-review-state=ready] .subtle').innerText(),'示例工程 · GPU-HOST');
+  assert.equal(await color('[data-review-state=ready] bdi'),mainColor);
   assert.match(await loc('[data-review-state=ready]').innerText(),/main（基线） · 1234567890/);
   assert.deepEqual(errors,[]);
 });
@@ -740,7 +751,7 @@ test('外观跟随系统，手动切换保留视图与搜索，刷新后记住�
   await click('[data-mode=list]');
   await search.fill('配色');
   const light = await background();
-  const customColors = () => page.locator('.task-table [data-color]').evaluateAll(els =>
+  const customColors = () => page.locator('.task-table td:nth-child(2)[data-color]').evaluateAll(els =>
     els.map(el=>[el.dataset.color, getComputedStyle(el).color]));
   const original = await customColors();
   assert.deepEqual(original.map(([hex])=>hex),['#173150']);
@@ -904,6 +915,7 @@ test('四列独立滚动，展开会话、切换单列和刷新不重置其他�
     for (let i=0;i<9;i++) {
       await store.update({type:'task.add',projectId:1,data:{
         title:'测试 '+status+' '+i, status, branches:['main'],
+        description:status==='todo' ? '需要滚动查看的长说明。'.repeat(100) : '',
         session:status==='doing' && i>=7 ? '一起处理' : ''
       }});
     }
@@ -913,16 +925,34 @@ test('四列独立滚动，展开会话、切换单列和刷新不重置其他�
   const offsets = () => page.locator('.lane .stack').evaluateAll(stacks=>stacks.map(s=>s.scrollTop));
   const positions = () => page.locator('.lane header').evaluateAll(items=>items.map(el=>el.getBoundingClientRect().top));
   const wheel = async (stage,amount) => {
-    const stack = loc('.lane.'+stage+' .stack');
-    const box = await stack.boundingBox();
-    await page.mouse.move(box.x+4,box.y+55);
+    await loc('.lane.'+stage+' .task-card .card-title').hover();
     await page.mouse.wheel(0,amount);
     await page.waitForFunction(stage=>document.querySelector('.lane.'+stage+' .stack').scrollTop > 0,stage);
   };
   const before = await positions();
   assert.ok(await page.locator('.lane .task-card').evaluateAll(cards=>cards.every(card=>
     card.querySelector('.card-title').getBoundingClientRect().bottom<=card.getBoundingClientRect().bottom)));
+  const card = loc('.lane.todo .task-card');
+  const number = card.locator('.card-head > .id');
+  const preview = loc('#task-preview');
+  for (const part of ['.card-project','.branch-name','.priority','.card-title']) {
+    await card.locator(part).hover(); await page.waitForTimeout(220);
+    assert.ok(await preview.isHidden(),part);
+  }
+  await number.hover();
+  await card.hover({position:{x:4,y:4}});
+  await page.waitForTimeout(220);
+  assert.ok(await preview.isHidden());
+  await number.hover(); await preview.waitFor();
+  await page.mouse.wheel(0,100);
+  await page.waitForFunction(()=>document.querySelector('#task-preview').scrollTop > 0);
+  assert.deepEqual(await offsets(),[0,0,0,0]);
+  await card.locator('.card-title').hover();
+  await preview.waitFor({state:'hidden'});
+  assert.equal(await card.getAttribute('aria-describedby'),null);
   await wheel('todo',212);
+  await page.waitForTimeout(220);
+  assert.ok(await preview.isHidden());
   const [offset] = await offsets();
   assert.deepEqual(await offsets(),[offset,0,0,0]);
   await wheel('review',340);
@@ -1081,7 +1111,7 @@ test('独立 AI 领取后实时更新进度，保留编辑草稿且不再提供�
   assert.equal(await loc('[data-tab=delivery] .tab-count').innerText(),'1/2');
   assert.doesNotMatch(await progress(),/验收 1\/2/);
   await act('close'); await closed();
-  await loc('.doing .task-card').hover(); await loc('#task-preview').waitFor();
+  await loc('.doing .task-card .card-head > .id').hover(); await loc('#task-preview').waitFor();
   assert.match(await loc('#task-preview').innerText(),/正在联调 <probe>/);
   assert.equal(await page.locator('#task-preview probe').count(),0);
   await act('task'); await fill('description','正在编辑的说明');
@@ -1325,7 +1355,7 @@ test('每张卡片仅有一个无文字状态图标，多分支实时同步图�
   assert.deepEqual(errors,[]);
 });
 
-test('项目主题色保留，分支名称在筛选、展开、预览与不同视图中使用默认配色', {timeout:45000}, async t=>{
+test('项目主题色保留，分支按名称区分颜色，跨项目、筛选、展开、预览与不同视图保持一致', {timeout:45000}, async t=>{
   const { page, loc, click, button, store, synced, path, errors } = await setup(t);
   await store.update({type:'project.add',data:{name:'甲工程',path}});
   await store.update({type:'project.add',data:{name:'乙工程'}});
@@ -1341,11 +1371,11 @@ test('项目主题色保留，分支名称在筛选、展开、预览与不同�
   const other = await colors(card(3));
   assert.deepEqual(await colors(card(4)),first);
   assert.equal(first[0],second[0]);
-  assert.equal(first[1],second[1]);
+  assert.notEqual(first[1],second[1]);
   assert.notEqual(first[0],other[0]);
   assert.equal(first[1],other[1]);
   assert.equal(first[2],other[2]);
-  await loc(card(1)).hover(); await loc('#task-preview').waitFor();
+  await loc(card(1)+' .card-head > .id').hover(); await loc('#task-preview').waitFor();
   assert.deepEqual(await colors('#task-preview'),first);
   assert.equal(await color('#task-preview .branch-name bdi'),second[1]);
   await loc('#project-select').selectOption('1');
@@ -1355,19 +1385,53 @@ test('项目主题色保留，分支名称在筛选、展开、预览与不同�
   await click('.lane-toggle'); await loc('#task-q').fill('');
   await button('按分支');
   assert.deepEqual(await colors('.matrix '+card(1)),first);
-  const branchLink = await color('.matrix [data-branch="main"] bdi');
-  assert.equal(await color('.matrix [data-branch="feat/rtl"] bdi'),branchLink);
+  assert.equal(await color('.matrix [data-branch="main"] bdi'),first[1]);
+  assert.equal(await color('.matrix [data-branch="feat/rtl"] bdi'),second[1]);
   await loc('#project-select').selectOption('0');
   assert.equal(await color('.matrix th .branch-name'),other[1]);
   await button('列表');
   const row = '.task-table tr:has([data-id="2"])';
   assert.equal(await color(row+' td:nth-child(2)'),first[0]);
   assert.equal(await color(row+' .branch-name'),second[1]);
-  await click(row+' [data-id="2"]');
-  assert.equal(await color('#chosen-branches .mono'),second[1]);
+  assert.equal(await color('.task-table tr:has([data-id="1"]) .branch-name'),first[1]);
+  await click('.task-table [data-id="1"]');
+  assert.equal(await color('#chosen-branches .mono:has-text("main")'),first[1]);
+  assert.equal(await color('#chosen-branches .mono:has-text("feat/rtl")'),second[1]);
   await page.keyboard.press('Escape');
   await click('nav [data-view="git"]');
-  assert.equal(await color('.git-table [data-branch="feat/rtl"] bdi'),branchLink);
+  assert.equal(await color('.git-table [data-branch="main"] bdi'),first[1]);
+  assert.equal(await color('.git-table [data-branch="feat/rtl"] bdi'),second[1]);
+  await click('.git-table [data-do=trees][data-branch="main"]');
+  assert.equal(await color('.tree h3'),first[1]);
+  assert.deepEqual(errors,[]);
+});
+
+test('浅色和深色下主线与开发分支明显异色，同一工程的十二个分支不重复用色', {timeout:45000}, async t=>{
+  const { page, loc, click, store, synced, errors } = await setup(t);
+  await store.update({type:'project.add',data:{name:'多分支工程'}});
+  const branches = ['main','feat/rtl',...Array.from({length:10},(_,i)=>'topic/'+i)];
+  await store.update({type:'task.add',projectId:1,data:{title:'对照分支',branches}});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await click('.task-card');
+  const labels = page.locator('#chosen-branches .mono');
+  assert.deepEqual(await labels.allTextContents(),branches);
+  for (const colorScheme of ['light','dark']) {
+    await page.emulateMedia({colorScheme});
+    await loc('html[data-appearance='+colorScheme+']').waitFor();
+    // Sample sRGB pixels so distinct CSS formulas that paint the same shade cannot pass.
+    const palette = await labels.evaluateAll(els=>{
+      const ctx = document.createElement('canvas').getContext('2d');
+      els.forEach((el,i)=>{
+        ctx.fillStyle = getComputedStyle(el).color;
+        ctx.fillRect(i,0,1,1);
+      });
+      const bytes = ctx.getImageData(0,0,els.length,1).data;
+      return els.map((_,i)=>Array.from(bytes.slice(i*4,i*4+3)));
+    });
+    assert.equal(new Set(palette.map(rgb=>rgb.join(','))).size,branches.length,colorScheme);
+    const [main,feature] = palette;
+    assert.ok(Math.hypot(...main.map((v,i)=>v-feature[i])) >= 40,`${colorScheme} main ${main} / feat/rtl ${feature}`);
+  }
   assert.deepEqual(errors,[]);
 });
 
@@ -1377,7 +1441,7 @@ test('自定义主题色只影响项目，旧分支颜色不参与显示，编�
     overrides:[{scope:'branch',target:'main',color:'#174563'},
       {scope:'branch',target:'feat/rtl',color:'#336611',guide:'保留说明',verify:'make rtl',base:'main'}]}});
   await store.update({type:'project.add',data:{name:'乙工程'}});
-  for (const [projectId,title,branches] of [[1,'主线',['main','feat/rtl']],[1,'联调',['feat/rtl']],[2,'对照',['main']]]) {
+  for (const [projectId,title,branches] of [[1,'主线',['main','feat/rtl']],[1,'联调',['feat/rtl']],[2,'对照',['main']],[2,'对照联调',['feat/rtl']]]) {
     await store.update({type:'task.add',projectId,data:{title,branches}});
   }
   const board = async () => { await click('nav [data-view=board]'); await page.mouse.move(0,0); };
@@ -1390,7 +1454,9 @@ test('自定义主题色只影响项目，旧分支颜色不参与显示，编�
   const shade = id => color('.task-card[data-id="'+id+'"] .branch-name');
   await page.reload(); await loc('.task-card').waitFor(); await synced();
   const before = await Promise.all([projectColor(),shade(1),shade(2),shade(3)]);
-  assert.equal(new Set(before.slice(1)).size,1);
+  assert.notEqual(before[1],before[2]);
+  assert.equal(before[1],before[3]);
+  assert.equal(before[2],await shade(4));
   await edit();
   assert.equal(await loc('#color-field .color-picker').innerText(),'自动');
   await fill('color','#713859');
@@ -1413,7 +1479,7 @@ test('自定义主题色只影响项目，旧分支颜色不参与显示，编�
   assert.equal(await shade(1),before[1]);
   assert.equal(await shade(2),before[2]);
   assert.equal(await shade(3),before[3]);
-  await loc('.task-card[data-id="1"]').hover(); await loc('#task-preview').waitFor();
+  await loc('.task-card[data-id="1"] .card-head > .id').hover(); await loc('#task-preview').waitFor();
   assert.equal(await color('#task-preview .branch-name'),await shade(1));
   assert.equal(await color('#task-preview .branch-name bdi'),await shade(2));
   await edit(); await click('#color-field button');
@@ -1523,7 +1589,7 @@ test('阶段列双击全宽平铺，筛选、悬浮、新建和全选只作用�
   assert.deepEqual(await cards.evaluateAll(nodes=>nodes.map(el=>el.dataset.id)),order);
   const a = await cards.first().boundingBox(), b = await cards.nth(1).boundingBox();
   assert.ok(b.x>a.x && b.y===a.y);
-  await cards.first().hover(); await loc('#task-preview').waitFor();
+  await cards.first().locator('.card-head > .id').hover(); await loc('#task-preview').waitFor();
   assert.match(await loc('#task-preview').innerText(),/悬浮验证/);
   assert.deepEqual(await cards.nth(1).boundingBox(),b);
   await cards.first().click(); await loc('#field-title').waitFor();
@@ -1762,7 +1828,7 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
   }));
   const hoverCard = async () => {
     const before = await cardPositions();
-    await loc(card).hover();
+    await loc(card+' .card-head > .id').hover();
     await preview.waitFor();
     assert.deepEqual(await cardPositions(),before);
     assert.ok(await preview.evaluate(el => {
@@ -1814,7 +1880,7 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await act('toggle-sha'); await submit(); await closed();
     assert.equal((await current()).commits.length,0);
   });
-  await expected('卡片常显五项，悬停或聚焦浮出任务详情，其他卡片保持原位',async()=>{
+  await expected('卡片常显五项，悬停编号或用键盘聚焦卡片浮出任务详情，其他卡片保持原位',async()=>{
     await page.mouse.move(0,0);
     const fields = await loc(card).locator('.card-head > span, .card-title, .branch-name').allTextContents();
     assert.deepEqual(fields,['#001','测试 NoC','P1',title,'feat/rtl+1']);

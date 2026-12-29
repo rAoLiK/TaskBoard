@@ -112,6 +112,7 @@
       ${body ? `<div class="dialog-body">${body}</div>` : ''}
       <div class="dialog-foot">${gap}<button type="button" id="no">${h(no)}</button>
       <button type="submit" class="primary"${alert ? '' : ' autofocus'}>${h(yes)}</button></div></form>`;
+    A.paintThemes(prompt);
     const finish = value => {
       prompt.oncancel = null;
       prompt.close();
@@ -204,12 +205,13 @@
   function chosen() {
     $('#chosen-branches').innerHTML = A.editor.branches.map((name,i) => {
       const row = A.branch(A.editor.pid,name);
-      return `<div class="chosen"><span class="mono split branch-name">${h(name)}</span>
+      return `<div class="chosen"><span class="mono split branch-name" ${A.theme(A.editor.pid,name)}>${h(name)}</span>
         <span class="small subtle">${row ? row.worktree ? '已检出' : row.remote ? '远端跟踪' : '本地' :
           repo(A.editor.pid)?.kind === 'repo' ? '引用不存在' : ''}</span>${gap}
         ${i ? button('main-ref','设为开发分支','link small','data-index="' + i + '"') : ''}
         ${button('remove-ref','移除','link small','data-index="' + i + '"')}</div>`;
     }).join('');
+    A.paintThemes($('#chosen-branches'));
   }
   function addRef() {
     if (!val('branch')) return;
@@ -589,25 +591,27 @@
     $('#stale').hidden = !stale;
   };
   const scopeNames = {project:'项目默认', branch:'分支', worktree:'工作树'};
-  function settingsPreview(settings) {
+  const branchText = (pid,name) => name ? `<bdi ${A.theme(pid,name)}>${h(name)}</bdi>` : '';
+  function settingsPreview(settings, pid) {
     const {base, missingBase, guide, verify, scope} = settings;
+    const baseline = branchText(pid,base);
     return `<details class="settings-preview">
-      <summary>生效配置<span class="subtle">${scopeNames[scope]}${base ? `<span class="summary-base"> · 基线 ${h(base)}</span>` : ''}</span></summary>
+      <summary>生效配置<span class="subtle">${scopeNames[scope]}${base ? `<span class="summary-base"> · 基线 ${baseline}</span>` : ''}</span></summary>
       <dl class="props">
-        <dt>比较基线</dt><dd class="mono">${h(base || '自动')}</dd>
+        <dt>比较基线</dt><dd class="mono">${baseline || '自动'}</dd>
         <dt>协作约定</dt><dd class="note">${h(guide || '—')}</dd>
         <dt>验证命令</dt><dd class="note mono">${h(verify || '—')}</dd>
       </dl></details>${missingBase ? `<p class="dirty small split">基线 ${h(missingBase)} 不存在，暂用 ${h(base || '自动选择')}。</p>` : ''}`;
   }
-  function planRevision(plan) {
+  function planRevision(plan, pid) {
     const base = plan.mode === 'acceptance' && plan.settings?.base;
     const same = base && base === plan.branch;
-    const revision = h(plan.branch) + (same ? '（基线）' : '') + ' · ' + h(plan.hash.slice(0,10));
-    return { revision, base:same ? '' : h(base || '') };
+    const revision = branchText(pid,plan.branch) + (same ? '（基线）' : '') + ' · ' + h(plan.hash.slice(0,10));
+    return { revision, base:same ? '' : branchText(pid,base) };
   }
-  function runPlan(plan, shared = false) {
+  function runPlan(plan, pid, shared = false) {
     const acceptance = plan.mode === 'acceptance';
-    const {revision, base} = planRevision(plan);
+    const {revision, base} = planRevision(plan,pid);
     return `<dl class="props run-plan">
         <dt>${acceptance ? '验收主机' : shared ? '执行主机' : '执行工具'}</dt><dd>${acceptance || shared ? '' : h(plan.agent) + ' · '}${h(A.hostLabel(plan.host,plan.machine))}</dd>
         ${!shared && plan.model ? `<dt class="plan-default">模型</dt><dd class="plan-default">${h(plan.model)}</dd>` : ''}
@@ -617,7 +621,7 @@
         ${base ? `<dt>比较基线</dt><dd class="mono">${base}</dd>` : ''}
         <dt>${plan.create ? '新建工作树' : '工作树'}</dt><dd class="mono">${h(plan.cwd)}</dd>
       </dl>
-      ${!acceptance && plan.settings ? settingsPreview(plan.settings) : ''}
+      ${!acceptance && plan.settings ? settingsPreview(plan.settings,pid) : ''}
       <p class="subtle">${acceptance ? '本次验收将使用你的模型额度，在独立会话中只读核对任务要求、验收项和工程证据。' : '执行将使用你的模型额度，可读取工程内容、修改文件和运行命令。'}${!acceptance && plan.agent === 'Pi' ? 'Pi 使用当前账号权限运行，没有独立的系统沙箱。' : ''}</p>
       ${plan.dirty ? `<label class="inline-check"><input name="allowDirty" type="checkbox" required>
         工作树有 ${plan.dirty} 项未提交改动，${acceptance ? '仍要验收' : '确认在此继续'}</label>` : ''}`;
@@ -629,7 +633,7 @@
     try {
       plan = await A.request('run/plan',{id:t.id,version:t.version,projectVersion:project(t.projectId).version},125000);
     } finally { label.textContent = ''; }
-    const confirmed = await A.ask('开始执行 ' + C.taskCode(t), t.title, '确认执行',runPlan(plan),true);
+    const confirmed = await A.ask('开始执行 ' + C.taskCode(t), t.title, '确认执行',runPlan(plan,t.projectId),true);
     if (confirmed) return startPlan(t,plan,confirmed);
   }
   const pendingSessions = new Map();
@@ -674,7 +678,8 @@
         const next = await request;
         if (!current()) return;
         C.ensure(next.key && next.agent === agent,'请重新核对执行工具和工作树');
-        info.innerHTML = runPlan(next,true);
+        info.innerHTML = runPlan(next,p.id,true);
+        A.paintThemes(info);
         plan = next;
         start.disabled = false;
       } catch (error) {
@@ -724,8 +729,8 @@
     const ready = rows.filter(row => row.plan);
     const skipped = rows.filter(row => !row.plan);
     const dirty = ready.filter(row => row.plan.dirty).length;
-    const contexts = ready.map(({plan}) => {
-      const {revision, base} = planRevision(plan);
+    const contexts = ready.map(({plan,p}) => {
+      const {revision, base} = planRevision(plan,p.id);
       const defaults = [plan.model, plan.effort && effortLabel(plan.effort)].filter(Boolean).join(' · ');
       return `<div class="subtle">${h(plan.project)} · ${h(A.hostLabel(plan.host,plan.machine))}${defaults ? `<span class="plan-default"> · ${h(defaults)}</span>` : ''}</div>
         <div class="mono">${revision}${base ? ' · 基线 ' + base : ''}</div>
@@ -832,8 +837,9 @@
         concurrency.innerHTML = A.selectFace + (max ? Array.from({length:max},(_,i) =>
           option(i+1,i ? (i+1) + ' 项' : '1 项（串行）',Math.min(preferredLimit,max))).join('') : '<option>—</option>');
       }
-      info.innerHTML = batch ? batchReviewPlan(rows) : plans.length ? runPlan(plans[0]) :
+      info.innerHTML = batch ? batchReviewPlan(rows) : plans.length ? runPlan(plans[0],rows[0].p.id) :
         `<p class="danger split">${h(rows[0].skip)}</p>`;
+      A.paintThemes(info);
       start.disabled = !plans.length;
     }
     const detected = await installedTools(ids);
@@ -1340,7 +1346,8 @@
     function preview() {
       const box = $('#scope-preview');
       const expanded = $('details',box)?.open;
-      box.innerHTML = settingsPreview(C.settingsFor(defaults(),branch,repo(p.id),worktree));
+      box.innerHTML = settingsPreview(C.settingsFor(defaults(),branch,repo(p.id),worktree),p.id);
+      A.paintThemes(box);
       if (expanded) $('details',box).open = true;
       $('#scope-reset').hidden = !configured(find(target));
     }
@@ -1643,7 +1650,7 @@
       const current = w.primary ? ' · 主工作树' : '';
       const state = w.prunable ? ' · 路径已失效' : w.locked ? ' · 锁定' : '';
       return `<section class="tree">
-        <div class="section-head"><h3 class="mono split">${h(w.branch || 'HEAD 已分离')}</h3>
+        <div class="section-head"><h3 class="mono split" ${A.theme(pid,w.branch || '')}>${h(w.branch || 'HEAD 已分离')}</h3>
         <span class="subtle small">${h(w.oid.slice(0,8))}${current}${state}</span>${gap}
         ${button('copy-value','复制路径','link','data-value="' + h(w.path) + '"')}</div>
         <div class="mono split pathline">${h(w.path)}</div>
