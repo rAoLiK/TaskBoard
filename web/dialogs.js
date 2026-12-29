@@ -104,11 +104,13 @@
     }
   }
 
-  A.ask = (title, message, yes = '确认', extra = '', alert = false) => new Promise(resolve => {
+  A.ask = (title, message, yes = '确认', extra = '', alert = false, no = '取消') => new Promise(resolve => {
+    const body = (message ? `<p class="question-text">${h(message)}</p>` : '') + extra;
+    prompt.classList.toggle('title-only', !body);
     prompt.innerHTML = `<form id="confirm-form">
       <div class="dialog-head"><h2 id="question-title">${h(title)}</h2></div>
-      <div class="dialog-body">${message ? `<p class="question-text">${h(message)}</p>` : ''}${extra}</div>
-      <div class="dialog-foot">${gap}<button type="button" id="no">取消</button>
+      ${body ? `<div class="dialog-body">${body}</div>` : ''}
+      <div class="dialog-foot">${gap}<button type="button" id="no">${h(no)}</button>
       <button type="submit" class="primary"${alert ? '' : ' autofocus'}>${h(yes)}</button></div></form>`;
     const finish = value => {
       prompt.oncancel = null;
@@ -160,7 +162,7 @@
   }
   A.close = close;
   A.tryClose = async () => {
-    if (dirty && !await A.ask('放弃未保存的修改？', '', '放弃修改', '', true)) return;
+    if (dirty && !await A.ask('放弃未保存的修改？', '', '放弃修改', '', true, '继续编辑')) return;
     close();
   };
   panel.addEventListener('cancel', e => { e.preventDefault(); if (!saving) A.guard(A.tryClose); });
@@ -575,10 +577,14 @@
         <dt>验证命令</dt><dd class="note mono">${h(verify || '—')}</dd>
       </dl></details>${missingBase ? `<p class="dirty small split">基线 ${h(missingBase)} 不存在，暂用 ${h(base || '自动选择')}。</p>` : ''}`;
   }
+  function planHost({ host, machine }) {
+    if (host === '本机' || !machine || host.trim().toLowerCase() === machine.trim().toLowerCase()) return host;
+    return host + '（' + machine + '）';
+  }
   function runPlan(plan) {
     const acceptance = plan.mode === 'acceptance';
     return `<dl class="props run-plan">
-        <dt>${acceptance ? '验收主机' : '执行工具'}</dt><dd>${acceptance ? '' : h(plan.agent) + ' · '}${h(plan.host)}${plan.host === '本机' ? '' : ' · ' + h(plan.machine)}</dd>
+        <dt>${acceptance ? '验收主机' : '执行工具'}</dt><dd>${acceptance ? '' : h(plan.agent) + ' · '}${h(planHost(plan))}</dd>
         ${plan.model ? `<dt class="plan-default">模型</dt><dd class="plan-default">${h(plan.model)}</dd>` : ''}
         ${plan.effort ? `<dt class="plan-default">思考等级</dt><dd class="plan-default">${h(effortLabel(plan.effort))}</dd>` : ''}
         <dt>工程</dt><dd>${h(plan.project)}</dd>
@@ -613,11 +619,10 @@
     const skipped = rows.filter(row => !row.plan);
     const dirty = ready.filter(row => row.plan.dirty).length;
     const detail = ({ t, p, plan, skip }) => {
-      const location = plan && [plan.host, plan.host !== '本机' && plan.machine].filter(Boolean).join(' · ');
       const defaults = plan && [plan.model, plan.effort && effortLabel(plan.effort)].filter(Boolean).join(' · ');
       return `<div class="batch-review-item split" data-review-task="${t.id}" data-review-state="${plan ? 'ready' : 'skipped'}">
         <div><span class="id">${C.code(t.id)}</span> <strong>${h(t.title)}</strong></div>
-        ${plan ? `<div class="subtle">${h(plan.project)} · ${h(location)}${defaults ? `<span class="plan-default"> · ${h(defaults)}</span>` : ''}</div>
+        ${plan ? `<div class="subtle">${h(plan.project)} · ${h(planHost(plan))}${defaults ? `<span class="plan-default"> · ${h(defaults)}</span>` : ''}</div>
           <div class="mono">${h(plan.branch)} · ${h(plan.hash.slice(0,10))}${plan.settings?.base ? ' · 基线 ' + h(plan.settings.base) : ''}</div>
           <div class="mono muted">${h(plan.cwd)}</div>
           ${plan.dirty ? `<div class="small dirty">${plan.dirty} 项未提交改动</div>` : ''}` :

@@ -327,6 +327,53 @@ test('指派 AI 后确认执行，刷新进度并由人工验收', { timeout: 45
   assert.deepEqual(errors,[]);
 });
 
+test('简短确认无空白正文，取消保留草稿，执行和验收只显示一次同名主机', {timeout:45000}, async t=>{
+  const { page, loc, act, click, fill, confirm, closed, synced, store, path, errors } = await setup(t);
+  await store.update({type:'project.add',data:{name:'示例工程',path}});
+  const data = {branches:['main'],role:'ai',owner:'Codex'};
+  await store.update({type:'task.add',projectId:1,data:{...data,title:'检查交付',status:'review',result:'完成'}});
+  await store.update({type:'task.add',projectId:1,data:{...data,title:'检查工作树'}});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await click('.task-card[data-id="1"]');
+  await fill('title','草稿');
+  await act('close');
+  const question = loc('#question');
+  assert.equal(await question.locator('.dialog-body').count(),0);
+  assert.equal(await loc('#no').innerText(),'继续编辑');
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'no');
+  const size = await question.boundingBox();
+  assert.ok(size.width <= 400 && size.height < 140);
+  await page.keyboard.press('Escape');
+  assert.equal(await loc('#field-title').inputValue(),'草稿');
+  await act('close'); await click('#no');
+  assert.equal(await loc('#field-title').inputValue(),'草稿');
+  await act('close'); await confirm(); await closed();
+  assert.equal((await store.read()).tasks[0].title,'检查交付');
+
+  let host = 'gpu-host';
+  await page.route('**/api/run/plan',async route=>{
+    const {mode,agent} = route.request().postDataJSON();
+    await route.fulfill({json:{agent:agent || 'Codex',mode,host,machine:'gpu-host',branch:'main',
+      project:'示例工程',hash:'1234567890',cwd:'/work/sample'}});
+  });
+  await click('.task-card[data-id="1"]'); await act('ai-review');
+  const firstRow = loc('#review-plan .run-plan dd');
+  assert.equal(await firstRow.innerText(),'gpu-host');
+  assert.equal(await loc('#no').innerText(),'取消');
+  assert.ok((await question.boundingBox()).width > size.width);
+  host = '计算节点';
+  await page.selectOption('#review-agent','Claude');
+  assert.equal(await firstRow.innerText(),'计算节点（gpu-host）');
+  await click('#no'); await act('close'); await closed();
+  host = 'GPU-HOST';
+  await click('.task-card[data-id="2"]'); await act('start-run');
+  assert.equal(await loc('#question .run-plan dd').innerText(),'Codex · GPU-HOST');
+  await click('#no'); await act('close'); await closed();
+  await act('batch-start'); await click('#select-all'); await click('[data-op=ai-review]');
+  assert.equal(await loc('[data-review-state=ready] .subtle').innerText(),'示例工程 · GPU-HOST');
+  assert.deepEqual(errors,[]);
+});
+
 test('AI 验收单独确认，保留人工入口和原负责人，证据不足可转人工', {timeout:60000}, async t=>{
   const { page, loc, click, act, confirm, closed, errors, store, path, synced } = await setup(t,testAgent('acceptance',850));
   await store.update({type:'project.add',data:{name:'验收工程',path}});

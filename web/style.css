@@ -537,6 +537,11 @@ dialog.wide { width: min(1010px,94vw); }
 .dialog-foot [data-run] { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .task-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: inherit; margin-left: auto; }
 .dialog-body { padding: 20px 24px; overflow: auto; overscroll-behavior: contain; }
+#question.title-only { width: min(360px,94vw); box-shadow: var(--menu-shadow); }
+#question.title-only .dialog-head { border: 0; padding-block: 20px 0; }
+#question.title-only .dialog-head h2 { font-size: 17px; }
+#question.title-only .dialog-foot { border: 0; background: transparent; padding-block: 24px 20px; }
+#question.title-only .dialog-foot button { padding-inline: 16px; }
 .form-error { background: light-dark(#fff0ee, #3c2926); padding: 9px 24px; color: var(--danger-hover); outline: none; overflow-wrap: anywhere; }
 dialog fieldset { border: none; min-width: 0; padding: 0; }
 .dialog-body label, .field-label { display: block; font-size: 14px; font-weight: 600; color: light-dark(#303943, var(--secondary)); margin-bottom: 15px; }
