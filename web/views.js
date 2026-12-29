@@ -267,7 +267,8 @@
         <span class="muted small">${h(p.host ? p.host + ' · 代码只读' : '本机')}</span>
         <span class="muted small">${repoStatus(r)}</span>
         <span class="spacer"></span>
-        ${isRepo ? `<button class="link" data-do="trees" data-p="${p.id}">工作树</button>
+        ${isRepo ? `<button class="link" data-do="history" data-p="${p.id}"${r.stale ? ' disabled title="恢复连接后可查看提交历史"' : ''}>提交历史</button>
+          <button class="link" data-do="trees" data-p="${p.id}">工作树</button>
           <button class="link" data-do="new-branch" data-p="${p.id}">${p.host ? '分支命令' : '新建分支'}</button>` : ''}
         <button class="link" data-do="edit-project" data-p="${p.id}">设置</button></header>`;
       if (!isRepo) {
@@ -284,6 +285,7 @@
         ${rows.map(b => {
           const tasks = inBranch(p,b.name);
           const tree = r.worktrees.find(t => !b.remote && t.branch === b.name);
+          const attrs = `data-p="${p.id}" data-branch="${h(b.name)}"${!b.hash || r.stale ? ' disabled' : ''}`;
           return `<tr><td class="ref-cell">
             <button type="button" class="link mono split" data-do="branch-tasks" data-p="${p.id}" data-branch="${h(b.name)}">${h(b.name)}</button>
             <div class="ref-info">${[b.active ? '当前' : '', b.name === r.base ? '基线' : '', b.remote ? '远端跟踪' : '',
@@ -292,7 +294,8 @@
             <td class="commit-cell" title="${h(b.subject)}"><span class="mono">${h(b.hash.slice(0,8))}</span> ${h(b.subject || '尚无提交')}</td>
             <td class="nowrap subtle">${date(b.date,'day')}</td>
             <td><button class="link" data-do="branch-tasks" data-p="${p.id}" data-branch="${h(b.name)}">${tasks.length}</button></td>
-            <td class="nowrap"><button class="link" data-do="compare" data-p="${p.id}" data-branch="${h(b.name)}"${!b.hash || r.stale ? ' disabled' : ''}>${b.name === r.base ? '历史' : '比较'}</button>
+            <td class="nowrap"><button class="link" data-do="history" ${attrs}>历史</button>
+              <button class="link" data-do="compare" ${attrs}>比较</button>
               <button class="link" data-do="add-task" data-p="${p.id}" data-branch="${h(b.name)}">建任务</button></td></tr>`;
         }).join('')}
         </tbody></table></div></section>`);

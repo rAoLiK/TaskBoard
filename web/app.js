@@ -174,6 +174,7 @@
       case 'goto-project': selectProject(pid); return navigate('board');
       case 'branch-tasks': return A.branchTasks(pid,d.branch);
       case 'trees': return A.openTrees(pid,d.branch);
+      case 'history': return A.openHistory(pid,d.branch);
       case 'compare': A.openCompare(pid,d.branch).catch(A.error); return;
       case 'new-branch': return A.openBranch(pid);
       case 'report': return A.report();

@@ -208,12 +208,12 @@ main.frame { padding-top: 22px; padding-bottom: 50px; }
 /* Technical tables and audit log */
 .scroll { max-width: 100%; overflow: auto; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: 14px; }
-thead { border-top: 2px solid #65717a; }
+thead, .history-content { border-top: 2px solid #65717a; }
 th,td { padding: 11px 14px; border-bottom: 1px solid var(--rule); }
-th { background: var(--head); font-weight: 600; white-space: nowrap; }
+th, .history-columns, .history-detail-head { background: var(--head); font-weight: 600; white-space: nowrap; }
 th .link, th button.link { color: inherit; }
 td .link + .link { margin-left: 12px; }
-tbody tr:hover { background-color: #f7f9fa; }
+tbody tr:hover, button.history-row:not(:disabled):hover { background-color: #f7f9fa; }
 .task-table, .git-table, .matrix { table-layout: fixed; min-width: 1040px; }
 .task-table th:nth-child(1) { width: 80px; }
 .task-table th:nth-child(2) { width: 12%; }
@@ -231,14 +231,14 @@ tbody tr:hover { background-color: #f7f9fa; }
 .git-table th:nth-child(1) { width: 24%; }
 .git-table th:nth-child(2), .git-table th:nth-child(4) { width: 118px; }
 .git-table th:nth-child(5) { width: 65px; }
-.git-table th:nth-child(6) { width: 132px; }
+.git-table th:nth-child(6) { width: 178px; }
 .ref-info { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .commit-cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .commit-cell .mono { margin-right: 6px; color: var(--muted); }
 .project-table { min-width: 930px; }
 .project-table td { overflow-wrap: anywhere; }
 .project-table [data-project-row] { cursor: pointer; }
-.project-table tr.selected { background: #ecf6fa; }
+.project-table tr.selected, button.history-row[aria-current=true], button.history-row[aria-current=true]:hover { background: #ecf6fa; }
 .project-choice { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; }
 .repo-path { max-width: 340px; }
 .connections { margin-top: 34px; }

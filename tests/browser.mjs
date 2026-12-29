@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { createApp, listen } from '../lib/server.mjs';
 import { ROOT, Store } from '../lib/store.mjs';
 import { linkProject } from '../lib/task-sync.mjs';
-import { scratch } from './fixture.mjs';
+import { scratch, extendHistory } from './fixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 const launch = process.env.BROWSER_PATH ? { executablePath: process.env.BROWSER_PATH } :
@@ -55,6 +55,120 @@ async function setup(t) {
   const current = async()=> (await store.read()).tasks[0];
   return { page,ctx,errors,loc,click,fill,select,act,button,submit,confirm,closed,tab,synced,current,store,parent,path,git,url };
 }
+
+test('提交历史绘制分支树，支持搜索、文件统计、定位父提交、范围切换与窄屏详情', { timeout: 45000 }, async t=>{
+  const { page, errors, loc, click, button, act, closed, synced, store, path, git } = await setup(t);
+  git('commit','-qm','独立提交','--allow-empty');
+  git('merge','--no-ff','feat/rtl','-qm','合并 RTL <img src=x>','-m','多行正文\n<probe>');
+  const merge = git('rev-parse','HEAD');
+  const feature = git('rev-parse','feat/rtl');
+  git('tag','-a','v1.0','-m','发布版');
+  git('update-ref','refs/remotes/origin/main',merge);
+  git('branch','feat/very-long-branch-name-for-overflow-checking-0123456789',feature);
+  await store.update({type:'project.add',data:{name:'分支树示例工程与较长项目标题',path,base:'main',color:'#374475',
+    overrides:[{scope:'branch',target:'feat/rtl',color:'#855036'}]}});
+  await page.reload(); await synced();
+  await button('Git 分支'); await act('history');
+  const rows = page.locator('.history-row');
+  const detail = loc('.history-detail');
+  const history = name => click('[data-history='+name+']');
+  await rows.first().waitFor();
+  assert.equal(await rows.count(),4);
+  const styles = (selector, props) => loc(selector).evaluate((el, props) =>
+    props.map(k => getComputedStyle(el)[k]), props);
+  const sameStyle = async (before, after, ...properties) => {
+    assert.deepEqual(await styles(after, properties), await styles(before, properties), after);
+  };
+  await sameStyle('.git-table th','.history-columns','fontSize','fontWeight','backgroundColor','borderBottomColor');
+  await sameStyle('#git-q','#history-q','fontSize','borderRadius','borderColor','backgroundColor');
+  const branchName = name => `.git-table .ref-cell [data-branch="${name}"] bdi, .git-table .ref-cell [data-branch="${name}"]:not(:has(bdi))`;
+  await sameStyle(branchName('main'),'.history-row .history-ref.head','color','fontFamily');
+  await sameStyle(branchName('feat/rtl'),'.history-row .history-ref.local','color','fontFamily');
+  await sameStyle('.git-table [data-do=compare]','.history-detail-head [data-do=copy-value]','color');
+  assert.equal(await page.locator('.history-graph > g[transform]').count(),4);
+  assert.equal(await page.locator('.history-graph path').count(),6);
+  assert.match(await detail.textContent(),/合并 RTL <img src=x>[\s\S]*HEAD[\s\S]*origin\/main[\s\S]*v1.0[\s\S]*<probe>/);
+  assert.equal(await page.locator('.history-content img,.history-content probe').count(),0);
+  await act('copy-value');
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),merge);
+  await history('files');
+  assert.match(await loc('.history-file').textContent(),/file\.txt[\s\S]*\+1/);
+  await click('[data-hash="'+feature+'"]');
+  assert.match(await detail.textContent(),/RTL update/);
+  await loc('#history-q').fill('rtl');
+  assert.equal(await page.locator('.history-row.match').count(),2);
+  assert.equal(await rows.count(),4);
+  await loc('#history-q').press('Enter');
+  assert.match(await detail.textContent(),/RTL update/);
+  await loc('#history-q').fill('无此消息');
+  assert.match(await loc('.history-find').textContent(),/无匹配/);
+  await loc('#history-q').fill('');
+  await rows.first().press('ArrowDown');
+  assert.equal(await rows.nth(1).getAttribute('aria-current'),'true');
+  await loc('#history-branch').selectOption('feat/rtl');
+  await rows.first().waitFor();
+  assert.equal(await rows.count(),2);
+  assert.match(await rows.first().textContent(),/RTL update/);
+  for (const width of [1024,768,390,320]) {
+    await page.setViewportSize({width,height:720});
+    assert.ok(await loc('#panel').evaluate(el=>el.scrollWidth <= el.clientWidth+1), 'dialog width ' + width);
+    assert.ok(await loc('.history-list').evaluate(el=>el.scrollWidth <= el.clientWidth+1), 'graph width ' + width);
+  }
+  await rows.last().click();
+  assert.ok(await detail.isVisible());
+  assert.match(await detail.textContent(),/首次提交/);
+  await history('back');
+  assert.ok(await rows.first().isVisible());
+  await act('close'); await closed();
+  await page.setViewportSize({width:1366,height:800});
+  await click('[data-do=history][data-branch="feat/rtl"]');
+  await rows.first().waitFor();
+  assert.equal(await loc('#history-branch').inputValue(),'feat/rtl');
+  assert.equal(await rows.count(),2);
+  await act('close'); await closed();
+  assert.equal(git('rev-parse','HEAD'),merge);
+  assert.deepEqual(errors,[]);
+});
+
+test('提交历史分页时保持图与列表对齐，旧请求不能覆盖新范围', { timeout: 45000 }, async t=>{
+  const { page, errors, loc, click, button, act, synced, store, path, git } = await setup(t);
+  extendHistory(path,git,82);
+  await store.update({type:'project.add',data:{name:'分页测试',path,base:'main'}});
+  await page.reload(); await synced(); await button('Git 分支');
+  await click('[data-do=history][data-branch=main]');
+  const rows = page.locator('.history-row');
+  await rows.first().waitFor();
+  assert.equal(await rows.count(),80);
+  await rows.last().click();
+  await click('[data-history=parent]');
+  await rows.nth(82).waitFor();
+  assert.equal(await rows.nth(80).getAttribute('aria-current'),'true');
+  const height = await loc('.history-graph').evaluate(el=>el.getBoundingClientRect().height);
+  assert.equal(height,await loc('.history-rows').evaluate(el=>el.getBoundingClientRect().height));
+  assert.equal(await page.locator('[data-history=more]').count(),0);
+  let release;
+  const paused = new Promise(resolve=>{ release=resolve; });
+  let started;
+  const requested = new Promise(resolve=>{ started=resolve; });
+  await page.route('**/api/history?*local=1',async route=>{
+    const response = await route.fetch();
+    started();
+    await paused;
+    await route.fulfill({response});
+  });
+  await loc('#history-branch').selectOption(':local');
+  await requested;
+  await loc('#history-branch').selectOption('feat/rtl');
+  await rows.first().waitFor();
+  const sent = page.waitForResponse(r=>r.url().endsWith('local=1'));
+  release();
+  await (await sent).finished();
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>resolve())));
+  assert.equal(await rows.count(),2);
+  assert.equal(await loc('#history-branch').inputValue(),'feat/rtl');
+  await act('close');
+  assert.deepEqual(errors,[]);
+});
 
 test('浏览器接入工程，桌面修改写入本地分支，AI 提交后保留并合并草稿', { timeout: 75000 }, async t=>{
   const { page, errors, loc, fill, act, button, submit, confirm, closed, synced, current, parent, path, git } = await setup(t);

@@ -852,6 +852,11 @@
     await refresh();
   }
 
+  A.openHistory = (pid, branch) => {
+    C.ensure(A.historyPanel, '请重启看板服务并刷新页面，以启用提交历史');
+    A.historyPanel(pid, branch, open);
+  };
+
   A.openCompare = async (pid, name) => {
     const p = project(pid);
     const r = repo(pid);
