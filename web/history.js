@@ -120,10 +120,12 @@
         <div class="history-toolbar">
           <div class="history-scope"><select id="history-branch" aria-label="历史范围">
             ${selectFace}${scopeOptions(A.repo(pid).branches.filter(b => b.hash), branch)}</select></div>
-          <div class="history-search"><input type="search" id="history-q" aria-label="搜索已加载的提交" placeholder="搜索提交说明、作者、分支或提交号">
+          <div class="history-search"><input type="search" id="history-q" aria-label="搜索已加载的提交" placeholder="搜索已加载的标题、作者、分支或提交号">
             <span class="history-find" hidden><span role="status"></span>
               ${button('prev', icon('up'), '', 'aria-label="上一个匹配" title="上一个匹配 (Shift + Enter)"')}
               ${button('next', icon('down'), '', 'aria-label="下一个匹配" title="下一个匹配 (Enter)"')}</span></div>
+          <div class="history-search-more" hidden><span role="status"></span>
+            ${button('search-more', '加载更早的提交')}</div>
           <div class="history-key"><span>提交</span><span>合并</span></div>
         </div>
         <div class="history-content">
@@ -133,9 +135,10 @@
     const root = $('.history-explorer', panel);
     const scope = $('#history-branch', root), search = $('#history-q', root);
     const find = $('.history-find', root), list = $('.history-list', root), detail = $('.history-detail', root);
+    const searchMore = $('.history-search-more', root), loadMore = $('button', searchMore);
     const refresh = $('[data-history=refresh]', panel);
     let commits = [], snapshot, more, selected = 0, loading = false, generation = 0;
-    let buttons = [], hits = [], position = 0;
+    let buttons = [], hits = [], pageError;
     const narrow = matchMedia('(max-width: 960px)');
     const alive = id => id === generation && panel.open && root.isConnected;
     const params = () => scope.value === ':local' ? { p: pid, local: 1 } : { p: pid, branch: scope.value };
@@ -181,6 +184,7 @@
       const current = buttons[i];
       current.setAttribute('aria-current', 'true');
       current.tabIndex = 0;
+      syncFind();
       if (scroll) current.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       if (focus) current.focus({ preventScroll: true });
       showDetail();
@@ -190,22 +194,47 @@
       }
     }
 
-    function findCommit(delta = 0, keep = false) {
+    function syncFind() {
+      const searching = !!search.value.trim();
+      const partial = searching && !hits.length && more;
+      searchMore.hidden = !partial;
+      find.hidden = !searching || partial;
+      if (partial) {
+        const stale = pageError?.status === 409;
+        $('span', searchMore).textContent = stale ? '提交历史已变化' : pageError ? '加载失败' :
+          `已加载的 ${commits.length} 条中无匹配`;
+        loadMore.disabled = loading;
+        loadMore.textContent = loading ? '正在加载…' : stale ? '刷新提交历史' : pageError ? '重试' : '加载更早的提交';
+        loadMore.title = pageError?.message || '';
+      }
+      if (find.hidden) return;
+      const index = hits.indexOf(selected);
+      $('span', find).textContent = !hits.length ? '无匹配' : index < 0 ? `共 ${hits.length} 条` :
+        (index + 1) + ' / ' + hits.length;
+      for (const btn of $$('button', find)) btn.disabled = !hits.length || (hits.length === 1 && index === 0);
+    }
+
+    function findCommits(append = false) {
       const term = search.value.trim().toLowerCase();
-      if (!delta) {
-        hits = [];
-        commits.forEach((c, i) => {
-          const match = !!term && [c.subject, c.author, c.hash, ...c.refs.map(ref => ref.name)]
-            .some(text => text.toLowerCase().includes(term));
-          buttons[i].classList.toggle('match', match);
-          if (match) hits.push(i);
-        });
-        position = keep ? Math.max(hits.indexOf(selected), 0) : 0;
-      } else if (hits.length) position = (position + delta + hits.length) % hits.length;
-      find.hidden = !term;
-      $('span', find).textContent = hits.length ? (position + 1) + ' / ' + hits.length : '无匹配';
-      for (const btn of $$('button', find)) btn.disabled = hits.length < 2;
-      if (hits.length && (!keep || !hits.includes(selected))) choose(hits[position], { scroll: true });
+      const keep = append && hits.length > 0;
+      hits = [];
+      commits.forEach((c, i) => {
+        const match = !!term && [c.subject, c.author, c.hash, ...c.refs.map(ref => ref.name)]
+          .some(text => text.toLowerCase().includes(term));
+        buttons[i].classList.toggle('match', match);
+        if (match) hits.push(i);
+      });
+      if (hits.length && !keep) choose(hits[0], { scroll: true });
+      else if (append) choose(selected);
+      else syncFind();
+    }
+
+    // Clicks, arrow keys and parent jumps all change the reference point.
+    function stepMatch(delta) {
+      if (!hits.length) return;
+      const next = delta > 0 ? hits.find(i => i > selected) ?? hits[0] :
+        hits.findLast(i => i < selected) ?? hits.at(-1);
+      choose(next, { scroll: true });
     }
 
     function render(append) {
@@ -222,22 +251,24 @@
       buttons = $$('.history-row', list);
       A.paintThemes?.(list);
       list.scrollTop = top;
-      choose(append ? selected : 0);
-      if (search.value) findCommit(0, append);
+      if (search.value) findCommits(append);
+      else choose(append ? selected : 0);
     }
 
     async function load(append = false, parent = '') {
       if (append && (loading || !more)) return;
       const id = ++generation;
       loading = true;
+      pageError = null;
       if (!append) {
         root.classList.remove('inspecting');
         commits = []; buttons = []; hits = [];
         selected = 0;
         detail.hidden = true;
-        search.value = ''; search.disabled = true; find.hidden = true;
+        search.value = ''; search.disabled = true;
         list.innerHTML = '<div class="history-state" role="status">正在读取提交历史…</div>';
       } else $('.history-end', list).textContent = '正在加载…';
+      syncFind();
       refresh.disabled = true;
       try {
         const data = await request(append ? { offset: commits.length, snapshot } : {});
@@ -267,9 +298,12 @@
         root.classList.remove('inspecting');
         target.innerHTML = `<div class="history-state" role="alert">${h(error.message)}
           ${button(append && error.status !== 409 ? 'more' : 'reload', error.status === 409 ? '刷新提交历史' : '重试')}</div>`;
-        if (append) target.scrollIntoView({ block: 'nearest' });
+        if (append) {
+          pageError = error;
+          if (searchMore.hidden) target.scrollIntoView({ block: 'nearest' });
+        }
       } finally {
-        if (alive(id)) { loading = false; refresh.disabled = false; }
+        if (alive(id)) { loading = false; refresh.disabled = false; syncFind(); }
       }
     }
 
@@ -288,9 +322,9 @@
 
     refresh.onclick = () => load();
     scope.onchange = () => load();
-    search.oninput = () => findCommit();
+    search.oninput = () => findCommits();
     search.onkeydown = e => {
-      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); findCommit(e.shiftKey ? -1 : 1); }
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); stepMatch(e.shiftKey ? -1 : 1); }
     };
     list.onkeydown = e => {
       if (!e.target.matches('.history-row') || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
@@ -307,8 +341,11 @@
       switch (el.dataset.history) {
         case 'reload': return load();
         case 'more': return load(true, el.dataset.hash);
-        case 'prev': return findCommit(-1);
-        case 'next': return findCommit(1);
+        case 'search-more':
+          search.focus({ preventScroll: true });
+          return load(pageError?.status !== 409);
+        case 'prev': return stepMatch(-1);
+        case 'next': return stepMatch(1);
         case 'files': return files();
         case 'parent': {
           const i = commits.findIndex(c => c.hash === el.dataset.hash);

@@ -170,6 +170,159 @@ test('提交历史分页时保持图与列表对齐，旧请求不能覆盖新�
   assert.deepEqual(errors,[]);
 });
 
+test('提交搜索区分未加载和查无结果，手动选择与前后匹配使用同一位置', {timeout:45000}, async t=>{
+  const { page, loc, click, errors, synced, store, path, git } = await setup(t);
+  extendHistory(path,git,81);
+  await store.update({type:'project.add',data:{name:'检索测试',path,base:'main'}});
+  await page.reload(); await synced(); await click('nav [data-view=git]');
+  await click('[data-do=history][data-branch=main]');
+  const rows = page.locator('.history-row');
+  const search = loc('#history-q'), more = loc('[data-history=search-more]');
+  const status = () => loc('.history-find [role=status]').innerText();
+  await rows.first().waitFor();
+  await search.fill('Initial revision');
+  assert.equal(await rows.count(),80);
+  assert.match(await loc('.history-search-more').innerText(),/80 条中无匹配/);
+  for (const width of [1024,768,390,320]) {
+    await page.setViewportSize({width,height:720});
+    assert.ok(await more.isVisible());
+    assert.ok(await loc('.history-toolbar').evaluate(el=>el.scrollWidth <= el.clientWidth + 1));
+  }
+  await more.click(); await rows.nth(81).waitFor();
+  assert.equal(await rows.last().getAttribute('aria-current'),'true');
+  assert.equal(await search.inputValue(),'Initial revision');
+  assert.equal(await status(),'1 / 1');
+  assert.equal(await more.isVisible(),false);
+  await search.fill('未知提交');
+  assert.equal(await status(),'无匹配');
+  await page.setViewportSize({width:1366,height:800});
+  await search.fill('Revision 7');
+  const matches = page.locator('.history-row.match');
+  assert.equal(await matches.count(),11);
+  await matches.nth(6).click();
+  assert.equal(await status(),'7 / 11');
+  await search.press('Enter');
+  assert.equal(await matches.nth(7).getAttribute('aria-current'),'true');
+  await search.press('Shift+Enter');
+  assert.equal(await status(),'7 / 11');
+  await matches.nth(6).press('ArrowDown');
+  assert.equal(await status(),'8 / 11');
+  await click('.history-parent');
+  assert.equal(await status(),'9 / 11');
+  await rows.last().click();
+  assert.equal(await status(),'共 11 条');
+  await search.press('Enter');
+  assert.equal(await status(),'1 / 11');
+  await search.press('Shift+Enter');
+  assert.equal(await status(),'11 / 11');
+  assert.deepEqual(errors,[]);
+});
+
+test('筛选时控件不跳动，窄屏能看全任务标题、标签页和操作组', {timeout:45000}, async t=>{
+  const { page, loc, click, errors, synced, store, path } = await setup(t);
+  await store.update({type:'project.add',data:{name:'开发工程',path}});
+  await store.update({type:'task.add',projectId:1,data:{
+    title:'检查多分支任务的筛选和编辑布局',role:'ai',owner:'Codex',branches:['feat/rtl','main'],
+    checks:[{text:'复核提交历史',done:false}]
+  }});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await click('[data-mode=list]');
+  const boxes = selector => page.locator(selector).evaluateAll(els=>els.map(el=>el.getBoundingClientRect().toJSON()));
+  const fields = '.filters .search, .filters select';
+  for (const width of [1366,1080,1024,768,390,320]) {
+    await page.setViewportSize({width,height:800});
+    const before = await boxes(fields);
+    await loc('#task-q').fill('多分支');
+    assert.deepEqual(await boxes(fields),before,'搜索时筛选框移位 ' + width);
+    const tools = await boxes('.filters .check, .filters button.link:visible');
+    assert.equal(new Set(tools.map(b=>b.y + b.height / 2)).size,1,'筛选操作换行 ' + width);
+    assert.ok(await loc('.filters').evaluate(el=>el.scrollWidth <= el.clientWidth + 1));
+    if (width <= 390) {
+      const [viewport,title] = await boxes('#results .scroll, .task-name');
+      assert.ok(title.right <= viewport.right + 1,'标题列超出首屏 ' + width);
+    }
+    await loc('#task-q').fill('');
+  }
+  await click('.task-name button');
+  await loc('#field-title').waitFor();
+  const tabs = await boxes('.subtabs button');
+  assert.equal(tabs.length,4);
+  assert.equal(tabs[0].y,tabs[1].y);
+  assert.equal(tabs[2].y,tabs[3].y);
+  const actions = await boxes('.task-actions button:visible');
+  assert.equal(actions.length,3);
+  assert.equal(new Set(actions.map(b=>b.y)).size,1);
+  assert.ok(await loc('.dialog-foot').evaluate(el=>el.scrollWidth <= el.clientWidth + 1));
+  await page.setViewportSize({width:1366,height:800});
+  const controls = await boxes('.task-meta input, .task-meta select, .branch-editor input, [data-do=add-ref]');
+  assert.equal(new Set(controls.map(b=>b.height)).size,1);
+  assert.deepEqual(errors,[]);
+});
+
+test('横向滚动后分支名仍可见，多分支计数不被长名称截断，键盘操作保留焦点', {timeout:45000}, async t=>{
+  const { page, loc, click, errors, synced, store, path, git } = await setup(t);
+  const branch = 'feat/very-long-branch-name-for-overflow-checking-0123456789';
+  git('branch',branch);
+  await store.update({type:'project.add',data:{name:'开发工程',path}});
+  await store.update({type:'task.add',projectId:1,data:{
+    title:'联调',branches:[branch,'main','feat/rtl']
+  }});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await page.setViewportSize({width:390,height:800});
+  const focused = selector => loc(selector).evaluate(el=>el === document.activeElement);
+  const enter = async selector => {
+    await loc(selector).press('Enter');
+    assert.ok(await focused(selector),'操作后应保留焦点 ' + selector);
+  };
+  await page.keyboard.press('Tab');
+  for (const mode of ['status','branches']) {
+    await enter('[data-mode='+mode+']');
+    const label = loc('.task-card .branch-name');
+    assert.equal(await label.locator('.more').innerText(),'+2');
+    assert.ok(await label.evaluate(el=>el.scrollWidth <= el.clientWidth + 1 &&
+      el.firstElementChild.scrollWidth > el.firstElementChild.clientWidth));
+  }
+  await enter('[data-mode=list]');
+  assert.equal(await loc('.task-table .branch-name .more').innerText(),'+2');
+  const left = () => loc('#results .scroll').evaluate(el=>el.scrollLeft);
+  await loc('[data-by=updated]').scrollIntoViewIfNeeded();
+  const offset = await left();
+  assert.ok(offset > 0);
+  await enter('[data-by=updated]');
+  assert.equal(await left(),offset);
+  for (const view of ['board','projects']) {
+    await click('nav [data-view='+view+']');
+    const start = '[data-do=batch-start]';
+    await loc(start).press('Enter');
+    await loc('[data-do=batch-end]').press('Enter');
+    assert.ok(await focused(start));
+    await loc(start).press('Enter');
+    await page.keyboard.press('Escape');
+    assert.ok(await focused(start));
+  }
+  await click('nav [data-view=git]');
+  const table = loc('.git-scroll');
+  for (const width of [768,390,320]) {
+    await page.setViewportSize({width,height:800});
+    assert.ok(await table.evaluate(el=>{
+      el.scrollLeft = el.scrollWidth;
+      const {left,right} = el.getBoundingClientRect();
+      return el.scrollLeft > 0 && [...el.querySelectorAll('tbody tr')].every(row=>{
+        const name = row.cells[0].getBoundingClientRect();
+        const count = row.querySelector('.branch-count').getBoundingClientRect();
+        const end = row.lastElementChild.lastElementChild.getBoundingClientRect();
+        return Math.abs(name.left-left)<1 && name.right<=count.left &&
+          count.width>=32 && count.height>=32 && end.right<=right+1;
+      });
+    }),'窄屏分支名和操作应同时可见 ' + width);
+  }
+  const count = loc('.branch-count[data-branch="feat/rtl"]');
+  assert.match(await count.getAttribute('aria-label'),/feat\/rtl.*1 项/);
+  await count.click();
+  assert.equal(await loc('#branch-filter').inputValue(),'1:feat/rtl');
+  assert.deepEqual(errors,[]);
+});
+
 test('浏览器接入工程，桌面修改写入本地分支，AI 提交后保留并合并草稿', { timeout: 75000 }, async t=>{
   const { page, errors, loc, fill, act, button, submit, confirm, closed, synced, current, parent, path, git } = await setup(t);
   const initial = git('rev-parse','HEAD');
@@ -464,8 +617,8 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
   });
   await expected('卡片常显五项，悬停或聚焦浮出任务详情，其他卡片保持原位',async()=>{
     await page.mouse.move(0,0);
-    const fields = await loc(card).locator('span:not(:has(span))').allTextContents();
-    assert.deepEqual(fields,['#001','测试 NoC','P1',title,'feat/rtl\nmain']);
+    const fields = await loc(card).locator('.card-head > span, .card-title, .branch-name').allTextContents();
+    assert.deepEqual(fields,['#001','测试 NoC','P1',title,'feat/rtl+1']);
     await hoverCard();
     const content = await preview.innerText();
     for (const value of [title,'feat/rtl\nmain','待处理','AI · Codex','确认旧版本与新版本的对照。','验收 0/2','读回提交','复核锁定']) {

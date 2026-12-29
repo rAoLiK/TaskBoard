@@ -71,6 +71,17 @@
   window.addEventListener('resize', A.hideTaskPreview);
   window.addEventListener('blur', A.hideTaskPreview);
 
+  // The keyboard target is replaced by the render. Leave pointer users alone.
+  function redraw(source, target, render = A.render) {
+    const refocus = source === document.body || source?.matches('#main :focus-visible');
+    render();
+    if (refocus) $(target)?.focus({preventScroll:true});
+  }
+  function endSelection(source) {
+    A.selection = null;
+    redraw(source, '[data-do=batch-start]');
+  }
+
   function navigate(view) {
     A.selection = null;
     A.view = view;
@@ -84,7 +95,7 @@
     A.filter = A.cleanFilter();
     A.gitQuery = A.logQuery = '';
     A.logKind = '';
-    A.render();
+    redraw($('#project-select'), '#project-select');
   }
   A.branchTasks = (pid, branch) => {
     A.pid = Number(pid);
@@ -131,15 +142,24 @@
         });
         break;
       case 'backup': return A.openBackup();
-      case 'clear': A.filter = A.cleanFilter(); A.render(); break;
+      case 'clear': A.filter = A.cleanFilter(); return redraw(el, '#task-q');
       case 'archive-filter':
         A.filter = { ...A.cleanFilter(), archived:!A.filter.archived };
-        A.render();
+        return redraw(el, '[data-do=archive-filter]');
+      case 'mode':
+        A.mode = d.mode;
+        A.filter.status = '';
+        return redraw(el, '.segments [aria-pressed=true]');
+      case 'sort': {
+        const left = el.closest('.scroll').scrollLeft;
+        A.sort = d.by;
+        redraw(el, `[data-do=sort][data-by="${d.by}"]`, A.results);
+        const scroller = $('#results .scroll');
+        if (scroller) scroller.scrollLeft = left;
         break;
-      case 'mode': A.mode = d.mode; A.filter.status = ''; A.render(); break;
-      case 'sort': A.sort = d.by; A.results(); break;
+      }
       case 'batch-start': A.selection = new Map(); A.render(); $('#select-all')?.focus(); break;
-      case 'batch-end': A.selection = null; A.render(); break;
+      case 'batch-end': return endSelection(el);
       case 'batch': return A.view === 'projects' ? A.manageProjects(d.op) : A.manageTasks(d.op);
       case 'task': {
         A.hideTaskPreview();
@@ -164,8 +184,7 @@
       case 'project-archive-filter':
         A.selection = null;
         A.showArchivedProjects = !A.showArchivedProjects;
-        A.render();
-        break;
+        return redraw(el, '[data-do=project-archive-filter]');
       case 'edit-project': return A.openProject(pid);
       case 'link-project': return A.linkProject(pid);
       case 'archive-project': return A.archiveProject(pid);
@@ -212,8 +231,10 @@
     }
     if (el.dataset.filter) A.filter[el.dataset.filter] = el.type === 'checkbox' ? el.checked : el.value;
     else if (el.id === 'remote-refs') A.remoteRefs = el.checked;
-    else if (el.id === 'show-empty') A.showEmptyRefs = el.checked;
-    else if (el.id === 'log-kind') A.logKind = el.value;
+    else if (el.id === 'show-empty') {
+      A.showEmptyRefs = el.checked;
+      return redraw(el, '#show-empty', A.results);
+    } else if (el.id === 'log-kind') A.logKind = el.value;
     else return;
     A.results();
   });
@@ -266,7 +287,7 @@
       return;
     }
     if (e.key === 'Escape') {
-      if (A.selection) { A.selection = null; A.render(); }
+      if (A.selection) endSelection(e.target);
       return A.hideTaskPreview();
     }
     if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;

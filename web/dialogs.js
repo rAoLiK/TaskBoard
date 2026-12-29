@@ -175,9 +175,9 @@
       </fieldset>
       <div class="subtabs">
         ${button('task-tab','任务详情','','data-tab="details"')}
-        ${button('task-tab','交付与验收' + (checks.length ? '　' + checks.filter(c=>c.done).length + '/' + checks.length : ''),'','data-tab="delivery"')}
+        ${button('task-tab','交付与验收' + (checks.length ? ` <span class="tab-count">${checks.filter(c=>c.done).length}/${checks.length}</span>` : ''),'','data-tab="delivery"')}
         ${t && p.path && !A.offline && !p.archived ? button('task-tab','Git 变更','','data-tab="git"') : ''}
-        ${t ? button('task-tab','协作记录　' + events.length,'','data-tab="history"') : ''}
+        ${t ? button('task-tab',`协作记录 <span class="tab-count">${events.length}</span>`,'','data-tab="history"') : ''}
       </div>
       <fieldset data-pane="details"${check(locked,'disabled')}>
         <div class="form-grid task-meta">
@@ -212,9 +212,9 @@
     else if (!t) footer = cancel + gap + button('new-check','添加验收项','link') + submit('创建任务');
     else {
       const review = status === 'review', done = status === 'done';
-      footer = button('archive-task','归档','link') + button('delete-task','删除','link danger') + gap +
-        (review ? button('return','退回修改') + button('approve','验收通过') :
-          done ? button('reopen','重新打开') : button('assign','交给 AI') + button('submit-review','提交验收')) + submit('保存');
+      footer = button('archive-task','归档','link') + button('delete-task','删除','link danger') +
+        `<div class="task-actions">${review ? button('return','退回修改') + button('approve','验收通过') :
+          done ? button('reopen','重新打开') : button('assign','交给 AI') + button('submit-review','提交验收')}${submit('保存')}</div>`;
     }
     open({ type: 'task-dialog', title: heading, body, footer, tools: t ? button('handoff','复制交接','link') : '',
       onSubmit: () => saveTask('save') });

@@ -76,7 +76,7 @@
       </div>
       <button class="primary" data-do="add-task"${A.activeProjects().length ? '' : ' disabled'}>新建任务</button>`;
     return `${heading(controls)}
-      <div class="filters">
+      <div class="filters task-filters">
         <input id="task-q" class="search" type="search" placeholder="搜索任务、编号或提交" aria-label="搜索任务" value="${h(f.q)}">
         <select id="branch-filter" data-filter="branch" aria-label="分支筛选" class="branch-filter">
           <option value="">全部分支</option>${option('none','未关联分支',f.branch)}${branchSelect(f.branch)}</select>
@@ -85,11 +85,14 @@
           ${owners.map(key => option(key,C.ROLE[key.split(':')[0]] + ' · ' + key.slice(key.indexOf(':')+1),f.role)).join('')}</select>
         <select id="priority-filter" data-filter="priority" aria-label="优先级筛选"><option value="">全部优先级</option>${optList(C.PRIORITY, f.priority)}</select>
         ${A.mode === 'list' ? `<select id="status-filter" aria-label="状态筛选" data-filter="status"><option value="">全部状态</option>${options(C.STATUS,f.status)}</select>` : ''}
-        <label class="check"><input type="checkbox" data-filter="blocked"${marked(f.blocked)}>仅阻塞</label>
-        <button data-do="clear" class="link" id="clear"${Object.values(f).some(Boolean) ? '' : ' hidden'}>清除筛选</button>
-        <span class="spacer"></span>
-        ${!A.selection && scoped().length ? '<button class="link" data-do="batch-start">批量管理</button>' : ''}
-        <button class="link archive-filter" aria-pressed="${pressed(f.archived)}" data-do="archive-filter">${f.archived ? '返回当前任务' : '已归档'}</button>
+        <div class="filter-tools">
+          <label class="check"><input type="checkbox" data-filter="blocked"${marked(f.blocked)}>仅阻塞</label>
+          <button data-do="clear" class="link" id="clear"${Object.values(f).some(Boolean) ? '' : ' hidden'}>清除筛选</button>
+          <div class="filter-actions">
+            ${!A.selection && scoped().length ? '<button class="link" data-do="batch-start">批量管理</button>' : ''}
+            <button class="link archive-filter" aria-pressed="${pressed(f.archived)}" data-do="archive-filter">${f.archived ? '返回当前任务' : '已归档'}</button>
+          </div>
+        </div>
       </div>
       ${batchBar(f.archived)}
       <div id="results">${boardBody(rows)}</div>`;
@@ -136,19 +139,24 @@
     const late = t.due < today();
     return `<span class="${late ? 'danger' : 'subtle'}" title="截止 ${t.due}">${late ? '逾期 ' : ''}${t.due.slice(5)}</span>`;
   }
-  function branchLabel(t) {
-    const first = t.branches[0];
-    if (!first) return '<span class="subtle">未关联分支</span>';
-    return `<span class="branch-name mono" title="${h(t.branches.join(' · '))}">${h(first)}${t.branches.length > 1 ? `<span class="more">+${t.branches.length - 1}</span>` : ''}</span>`;
+  function branchLabel(t, view) {
+    const [first, ...others] = t.branches;
+    if (!first) return view === 'list' ? '<span class="subtle">未关联分支</span>' : '';
+    if (view === 'preview') {
+      return `<span class="branch-name mono">${h(t.branches.join('\n'))}</span>`;
+    }
+    const title = view === 'list' ? ` title="${h(t.branches.join(' · '))}"` : '';
+    const more = others.length ? `<span class="more">+${others.length}</span>` : '';
+    return `<span class="branch-name mono"${title}><bdi>${h(first)}</bdi>${more}</span>`;
   }
-  function cardSummary(t) {
+  function cardSummary(t, view = 'card') {
     return `<span class="card-head">
         <span class="id">${C.code(t.id)}</span>
         <span class="card-project">${h(project(t.projectId).name)}</span>
         ${priority(t)}
       </span>
       <span class="card-title">${h(t.title)}</span>
-      ${t.branches.length ? `<span class="branch-name mono">${h(t.branches.join('\n'))}</span>` : ''}`;
+      ${branchLabel(t, view)}`;
   }
   function card(t, compact = false) {
     return `<button class="task-card${compact ? ' compact' : ''}" type="button" data-do="task" data-id="${t.id}"
@@ -158,7 +166,7 @@
   A.taskPreview = t => {
     const late = t.status !== 'done' && t.due && t.due < today();
     const passed = t.checks.filter(c => c.done).length;
-    return `<div class="preview-summary">${cardSummary(t)}</div>
+    return `<div class="preview-summary">${cardSummary(t,'preview')}</div>
       <dl class="preview-meta">
         <dt>状态</dt><dd>${C.STATUS[t.status]}${t.archived ? ' · 已归档' : ''}</dd>
         <dt>负责人</dt><dd>${h(C.owner(t))}</dd>
@@ -226,7 +234,7 @@
       <td>${h(project(t.projectId).name)}</td>
       <td class="task-name">${A.selection ? `<strong>${h(t.title)}</strong>` : `<button class="link plain" data-do="task" data-id="${t.id}">${h(t.title)}</button>`}
       ${t.blocked ? `<span class="card-blocked">阻塞 · ${h(t.blocked)}</span>` : ''}</td>
-      <td>${branchLabel(t)}</td><td>${priority(t)}</td><td>${h(C.owner(t))}</td>
+      <td>${branchLabel(t,'list')}</td><td>${priority(t)}</td><td>${h(C.owner(t))}</td>
       <td>${t.archived || A.selection ? C.STATUS[t.status] : `<select class="table-status" aria-label="${C.code(t.id)} 状态" data-change-status="${t.id}">${options(C.STATUS,t.status)}</select>`}</td>
       <td>${due(t) || '—'}</td><td class="nowrap subtle" title="${date(t.updated,'full')}">${date(t.updated)}</td>
       </tr>`).join('')}</tbody></table></div>`;
@@ -266,11 +274,12 @@
       const title = `<header class="section-head"><h2>${h(p.name)}</h2>
         <span class="muted small">${h(p.host ? p.host + ' · 代码只读' : '本机')}</span>
         <span class="muted small">${repoStatus(r)}</span>
-        <span class="spacer"></span>
-        ${isRepo ? `<button class="link" data-do="history" data-p="${p.id}"${r.stale ? ' disabled title="恢复连接后可查看提交历史"' : ''}>提交历史</button>
-          <button class="link" data-do="trees" data-p="${p.id}">工作树</button>
-          <button class="link" data-do="new-branch" data-p="${p.id}">${p.host ? '分支命令' : '新建分支'}</button>` : ''}
-        <button class="link" data-do="edit-project" data-p="${p.id}">设置</button></header>`;
+        <div class="section-actions">
+          ${isRepo ? `<button class="link" data-do="history" data-p="${p.id}"${r.stale ? ' disabled title="恢复连接后可查看提交历史"' : ''}>提交历史</button>
+            <button class="link" data-do="trees" data-p="${p.id}">工作树</button>
+            <button class="link" data-do="new-branch" data-p="${p.id}">${p.host ? '分支命令' : '新建分支'}</button>` : ''}
+          <button class="link" data-do="edit-project" data-p="${p.id}">设置</button>
+        </div></header>`;
       if (!isRepo) {
         sections.push(`<section class="group">${title}<div class="pathline mono">${h(p.path || '未绑定目录')}</div></section>`);
         continue;
@@ -279,7 +288,7 @@
         ${r.error ? `<p class="notice">${h(r.error)}</p>` : ''}
         ${r.missingBase ? `<p class="notice">基线 ${h(p.base)} 不存在，暂用 ${h(r.base)}。</p>` : ''}
         ${!r.head && r.oid ? `<p class="notice">主工作树 HEAD 已分离　${h(r.oid.slice(0,8))}</p>` : ''}
-        <div class="scroll"><table class="git-table"><thead><tr>
+        <div class="scroll git-scroll"><table class="git-table"><thead><tr>
         <th>分支</th><th>工作区</th><th>最新提交</th><th>提交日期</th><th>任务</th><th>操作</th>
         </tr></thead><tbody>
         ${rows.map(b => {
@@ -287,13 +296,14 @@
           const tree = r.worktrees.find(t => !b.remote && t.branch === b.name);
           const attrs = `data-p="${p.id}" data-branch="${h(b.name)}"${!b.hash || r.stale ? ' disabled' : ''}`;
           return `<tr><td class="ref-cell">
-            <button type="button" class="link mono split" data-do="branch-tasks" data-p="${p.id}" data-branch="${h(b.name)}">${h(b.name)}</button>
+            <button type="button" class="link mono split" data-do="branch-tasks" data-p="${p.id}" data-branch="${h(b.name)}"><bdi>${h(b.name).replaceAll('/','/<wbr>')}</bdi></button>
             <div class="ref-info">${[b.active ? '当前' : '', b.name === r.base ? '基线' : '', b.remote ? '远端跟踪' : '',
               b.tracking ? h(b.tracking) : '', b.active && (r.ahead || r.behind) ? '领先 ' + r.ahead + ' / 落后 ' + r.behind : ''].filter(Boolean).join(' · ')}</div></td>
             <td>${tree ? `<button class="link nowrap${tree.dirty ? ' dirty' : ''}" data-do="trees" data-p="${p.id}" data-branch="${h(b.name)}">${tree.warning || tree.prunable ? '不可用' : tree.dirty ? tree.dirty + ' 项变更' : '干净'}</button>` : '—'}</td>
             <td class="commit-cell" title="${h(b.subject)}"><span class="mono">${h(b.hash.slice(0,8))}</span> ${h(b.subject || '尚无提交')}</td>
             <td class="nowrap subtle">${date(b.date,'day')}</td>
-            <td><button class="link" data-do="branch-tasks" data-p="${p.id}" data-branch="${h(b.name)}">${tasks.length}</button></td>
+            <td><button class="link branch-count" data-do="branch-tasks" data-p="${p.id}" data-branch="${h(b.name)}"
+              aria-label="查看 ${h(p.name)} 的 ${h(b.name)} 分支任务，共 ${tasks.length} 项">${tasks.length}</button></td>
             <td class="nowrap"><button class="link" data-do="history" ${attrs}>历史</button>
               <button class="link" data-do="compare" ${attrs}>比较</button>
               <button class="link" data-do="add-task" data-p="${p.id}" data-branch="${h(b.name)}">建任务</button></td></tr>`;
