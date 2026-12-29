@@ -68,6 +68,80 @@ async function setup(t, agentOptions, catalogOptions = {discover:sampleCatalog})
   return { page,ctx,errors,loc,click,fill,select,act,button,submit,confirm,closed,tab,synced,current,store,parent,path,git,url };
 }
 
+test('会话按项目跨阶段折叠，悬停不弹窗，原列展开、按匹配项选择和批量分组在窄屏可用', {timeout:45000}, async t=>{
+  const {page,loc,click,act,fill,confirm,synced,errors,store,path} = await setup(t);
+  await store.update({type:'project.add',data:{name:'开发工作台',path,base:'main'}});
+  await store.update({type:'project.add',data:{name:'共享组件'}});
+  const add = (projectId,title,data={})=>store.update({type:'task.add',projectId,
+    data:{title,session:'迭代计划',branches:['main'],...data}});
+  await add(1,'选择文件');
+  await add(1,'导出报告',{status:'done'});
+  await add(1,'跨日归档',{session:'独立任务'});
+  await add(2,'检索记录');
+  await add(2,'单独下载');
+  await page.reload(); await loc('.session-summary').waitFor(); await synced();
+  const group = '.session-group:has-text("开发工作台")';
+  const summary = loc(group+' .session-summary');
+  assert.equal(await page.locator('.session-group').count(),2);
+  assert.equal(await page.locator('.lane.todo .session-group').count(),2);
+  assert.equal(await page.locator(group+' .session-count').count(),2);
+  assert.deepEqual(await page.locator(group+' .session-count').allTextContents(),['1','1']);
+  assert.deepEqual(await page.locator('.task-card .card-title').allTextContents(),['跨日归档']);
+  assert.match(await summary.innerText(),/已交付 1\/2/);
+  await summary.hover(); await page.waitForTimeout(250);
+  assert.ok(await loc('#task-preview').isHidden());
+  assert.equal(await summary.locator('[title]').count(),0);
+  await summary.focus(); await page.keyboard.press('Enter');
+  assert.equal(await page.locator(group+' .task-card').count(),2);
+  assert.doesNotMatch(await loc(group).innerText(),/检索记录/);
+  await summary.hover(); await page.waitForTimeout(250);
+  assert.ok(await loc('#task-preview').isHidden());
+  await summary.click();
+  const search = loc('#task-q');
+  await click('.lane.todo .lane-toggle');
+  assert.match(await summary.innerText(),/已交付 1\/2/);
+  await search.fill('导出报告');
+  assert.ok(await loc('.lane.todo '+group).isVisible());
+  await summary.click();
+  assert.deepEqual(await page.locator(group+' .member-phase').allTextContents(),['已完成']);
+  await summary.click();
+  await click('.lane.todo .lane-toggle');
+  await search.fill('迭代计划');
+  assert.equal(await page.locator('.session-group').count(),2);
+  assert.equal(await page.locator('.task-card').count(),0);
+  await search.fill('选择文件');
+  assert.equal(await page.locator('.session-group').count(),1);
+  assert.ok(await loc('[data-do=session-run]').isHidden());
+  assert.match(await summary.innerText(),/匹配 1 项/);
+  await act('session-show');
+  assert.equal(await search.inputValue(),'');
+  assert.equal(await page.locator(group+' .task-card').count(),2);
+  await act('batch-start');
+  const box = loc(group+' [data-select-session]');
+  await search.fill('选择文件');
+  await box.check();
+  assert.equal(await loc('#selection-count').innerText(),'已选 1 项');
+  await search.fill('');
+  assert.ok(await box.evaluate(el=>el.indeterminate));
+  await box.check();
+  assert.equal(await loc('#selection-count').innerText(),'已选 2 项');
+  await click('[data-do=batch][data-op=edit]'); await fill('batch-session','移动端界面适配');
+  await confirm(); await loc('[data-do=batch-start]').waitFor();
+  assert.match(await summary.innerText(),/移动端界面适配/);
+  await page.selectOption('#appearance','dark');
+  for (const width of [320,375,590,780,800,1024]) {
+    await page.setViewportSize({width,height:780});
+    assert.ok(await page.locator('.session-head').evaluateAll(rows=>rows.every(row=>row.scrollWidth<=row.clientWidth)));
+  }
+  await page.setViewportSize({width:375,height:780});
+  await act('batch-start'); await box.check(); await click('[data-do=batch][data-op=edit]');
+  await loc('[name=clear-session]').check(); await confirm(); await loc('[data-do=batch-start]').waitFor();
+  assert.equal(await page.locator('.session-group').count(),1);
+  assert.equal(await page.locator('.task-card').count(),3);
+  assert.deepEqual((await store.read()).tasks.map(t=>t.session),['','','独立任务','迭代计划','迭代计划']);
+  assert.deepEqual(errors,[]);
+});
+
 test('提交历史绘制分支树，支持搜索、文件统计、定位父提交、范围切换与窄屏详情', { timeout: 45000 }, async t=>{
   const { page, errors, loc, click, button, act, closed, synced, store, path, git } = await setup(t);
   git('commit','-qm','独立提交','--allow-empty');
@@ -96,6 +170,8 @@ test('提交历史绘制分支树，支持搜索、文件统计、定位父提�
   await sameStyle('.git-table th','.history-columns','fontSize','fontWeight','backgroundColor','borderBottomColor');
   await sameStyle('#git-q','#history-q','fontSize','borderRadius','borderColor','backgroundColor');
   const branchName = name => `.git-table .ref-cell [data-branch="${name}"] bdi, .git-table .ref-cell [data-branch="${name}"]:not(:has(bdi))`;
+  await sameStyle(branchName('main'),branchName('feat/rtl'),'color');
+  assert.equal(await page.locator('.history-ref[data-theme]').count(),0);
   await sameStyle(branchName('main'),'.history-row .history-ref.head','color','fontFamily');
   await sameStyle(branchName('feat/rtl'),'.history-row .history-ref.local','color','fontFamily');
   await sameStyle('.git-table [data-do=compare]','.history-detail-head [data-do=copy-value]','color');
@@ -667,11 +743,14 @@ test('外观跟随系统，手动切换保留视图与搜索，刷新后记住�
   const customColors = () => page.locator('.task-table [data-color]').evaluateAll(els =>
     els.map(el=>[el.dataset.color, getComputedStyle(el).color]));
   const original = await customColors();
-  assert.equal(original.length,2);
+  assert.deepEqual(original.map(([hex])=>hex),['#173150']);
+  const branchColor = () => loc('.task-table .branch-name').evaluate(el=>getComputedStyle(el).color);
+  const lightBranch = await branchColor();
   await page.emulateMedia({colorScheme:'dark'});
   await expectMode('system','dark');
   const dark = await background();
   assert.notEqual(dark,light);
+  assert.notEqual(await branchColor(),lightBranch);
   (await customColors()).forEach(([swatch,color],i)=>{
     assert.equal(swatch,original[i][0]);
     assert.notEqual(color,original[i][1]);
@@ -680,6 +759,7 @@ test('外观跟随系统，手动切换保留视图与搜索，刷新后记住�
   await expectMode('light','light');
   assert.equal(await background(),light);
   assert.deepEqual(await customColors(),original);
+  assert.equal(await branchColor(),lightBranch);
   await page.emulateMedia({colorScheme:'light'});
   await appearance.selectOption('dark');
   await expectMode('dark','dark');
@@ -817,6 +897,56 @@ test('横向滚动后分支名仍可见，多分支计数不被长名称截断�
   assert.deepEqual(errors,[]);
 });
 
+test('四列独立滚动，展开会话、切换单列和刷新不重置其他列，筛选后回到顶部', {timeout:45000}, async t=>{
+  const {page,loc,act,click,store,synced,errors} = await setup(t);
+  await store.update({type:'project.add',data:{name:'窗口测试'}});
+  for (const status of ['todo','doing','review','done']) {
+    for (let i=0;i<9;i++) {
+      await store.update({type:'task.add',projectId:1,data:{
+        title:'测试 '+status+' '+i, status, branches:['main'],
+        session:status==='doing' && i>=7 ? '一起处理' : ''
+      }});
+    }
+  }
+  await page.setViewportSize({width:1366,height:660});
+  await page.reload(); await loc('.session-summary').waitFor(); await synced();
+  const offsets = () => page.locator('.lane .stack').evaluateAll(stacks=>stacks.map(s=>s.scrollTop));
+  const positions = () => page.locator('.lane header').evaluateAll(items=>items.map(el=>el.getBoundingClientRect().top));
+  const wheel = async (stage,amount) => {
+    const stack = loc('.lane.'+stage+' .stack');
+    const box = await stack.boundingBox();
+    await page.mouse.move(box.x+4,box.y+55);
+    await page.mouse.wheel(0,amount);
+    await page.waitForFunction(stage=>document.querySelector('.lane.'+stage+' .stack').scrollTop > 0,stage);
+  };
+  const before = await positions();
+  assert.ok(await page.locator('.lane .task-card').evaluateAll(cards=>cards.every(card=>
+    card.querySelector('.card-title').getBoundingClientRect().bottom<=card.getBoundingClientRect().bottom)));
+  await wheel('todo',212);
+  const [offset] = await offsets();
+  assert.deepEqual(await offsets(),[offset,0,0,0]);
+  await wheel('review',340);
+  const expected = await offsets();
+  assert.deepEqual(await positions(),before);
+  assert.equal(await page.evaluate(()=>window.scrollY),0);
+  assert.ok(await page.locator('.lane').evaluateAll(lanes=>
+    new Set(lanes.map(el=>el.clientHeight)).size===1 && lanes.every(el=>el.getBoundingClientRect().bottom<=innerHeight)));
+  await act('session-toggle');
+  assert.deepEqual(await offsets(),expected);
+  await click('.lane.doing .lane-toggle'); await click('.lane.doing .lane-toggle');
+  assert.deepEqual(await offsets(),expected);
+  await act('batch-start'); await act('batch-end');
+  assert.deepEqual(await offsets(),expected);
+  await act('refresh'); await synced();
+  assert.deepEqual(await offsets(),expected);
+  await loc('#task-q').fill('测试');
+  assert.deepEqual(await offsets(),[0,0,0,0]);
+  await page.setViewportSize({width:375,height:720});
+  assert.ok(await loc('.lane.todo .stack').evaluate(el=>el.scrollHeight>el.clientHeight));
+  assert.ok(await loc('.lane.done header').evaluate(el=>el.getBoundingClientRect().top>innerHeight));
+  assert.deepEqual(errors,[]);
+});
+
 test('长分支下拉框保持布局，页面隐藏滚动条仍能滚动，键盘可选模型并切换工具', { timeout:45000 }, async t=>{
   const { page, errors, loc, click, act, select, fill, synced, store } = await setup(t);
   await store.update({type:'project.add',data:{name:'开发工程'}});
@@ -832,8 +962,9 @@ test('长分支下拉框保持布局，页面隐藏滚动条仍能滚动，键�
   assert.equal(await page.evaluate(()=>document.documentElement.clientWidth),1280);
   assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).scrollbarWidth),'none');
   assert.match(await loc('.branch-name.mono').evaluate(el=>getComputedStyle(el).fontFamily),/DengXian/);
-  await page.mouse.move(10,400); await page.mouse.wheel(0,320);
-  await page.waitForFunction(()=>window.scrollY > 0);
+  await page.mouse.move(130,400); await page.mouse.wheel(0,320);
+  await page.waitForFunction(()=>document.querySelector('.lane.todo .stack').scrollTop > 0);
+  assert.equal(await page.evaluate(()=>window.scrollY),0);
   await act('task');
   assert.equal(await loc('#panel .dialog-body').evaluate(el=>getComputedStyle(el).scrollbarWidth),'none');
   await loc('#models option[value="gpt-6.3-astra"]').waitFor({state:'attached'});
@@ -1116,7 +1247,7 @@ test('负责人按项目、归档状态与责任方分组，清空名称后仍�
   assert.deepEqual(errors,[]);
 });
 
-test('每张卡片仅有一个无文字状态图标，多分支同步切换排队、验收及停止状态', {timeout:45000}, async t=>{
+test('每张卡片仅有一个无文字状态图标，多分支实时同步图标、筛选和全选范围', {timeout:45000}, async t=>{
   const {page,loc,button,act,store,synced,errors} = await setup(t);
   await store.update({type:'project.add',data:{name:'很长的工程名称用于检查小屏幕状态图标是否被挤出'}});
   for (const [i,data] of [
@@ -1161,10 +1292,40 @@ test('每张卡片仅有一个无文字状态图标，多分支同步切换排�
     assert.deepEqual(await marks(3).evaluateAll(els=>els.map(el=>el.dataset.state)),[expected,expected]);
     assert.ok(await card.evaluate(el=>el.isConnected));
   }
+  // The run ID and board revision stay fixed while the icon changes.
+  const query = loc('#task-q'), mark = loc('#mark-filter');
+  Object.assign(review,{queued:true,stopping:false});
+  await poll();
+  await query.fill('排队');
+  assert.equal(await marks(3).count(),2);
+  await act('batch-start'); await loc('#select-all').check();
+  assert.equal(await loc('#selection-count').innerText(),'已选 1 项');
+  review.queued = false; await poll();
+  assert.equal(await marks(3).count(),0);
+  assert.equal(await loc('#selection-count').innerText(),'已选 0 项');
+  await query.fill('验收中');
+  assert.equal(await marks(3).count(),2);
+  await query.fill('');
+  await mark.selectOption('stopping');
+  assert.equal(await marks(3).count(),0);
+  review.stopping = true; await poll();
+  assert.equal(await marks(3).count(),2);
+  Object.assign(review,{stopping:false,finishing:true}); await poll();
+  assert.equal(await marks(3).count(),0);
+  await mark.selectOption('saving');
+  assert.equal(await marks(3).count(),2);
+  if (await page.evaluate(()=>!!Board.selectFace && CSS.supports('selector(select:open)'))) {
+    await mark.click();
+    review.finishing = false;
+    await poll();
+    assert.ok(await mark.evaluate(el=>el.matches(':open')));
+    assert.equal(await marks(3).count(),0);
+    await page.keyboard.press('Escape');
+  }
   assert.deepEqual(errors,[]);
 });
 
-test('项目主题色和分支配色在筛选、展开、预览与不同视图中保持一致', {timeout:45000}, async t=>{
+test('项目主题色保留，分支名称在筛选、展开、预览与不同视图中使用默认配色', {timeout:45000}, async t=>{
   const { page, loc, click, button, store, synced, path, errors } = await setup(t);
   await store.update({type:'project.add',data:{name:'甲工程',path}});
   await store.update({type:'project.add',data:{name:'乙工程'}});
@@ -1180,9 +1341,9 @@ test('项目主题色和分支配色在筛选、展开、预览与不同视图�
   const other = await colors(card(3));
   assert.deepEqual(await colors(card(4)),first);
   assert.equal(first[0],second[0]);
-  assert.notEqual(first[1],second[1]);
+  assert.equal(first[1],second[1]);
   assert.notEqual(first[0],other[0]);
-  assert.notEqual(first[1],other[1]);
+  assert.equal(first[1],other[1]);
   assert.equal(first[2],other[2]);
   await loc(card(1)).hover(); await loc('#task-preview').waitFor();
   assert.deepEqual(await colors('#task-preview'),first);
@@ -1194,6 +1355,10 @@ test('项目主题色和分支配色在筛选、展开、预览与不同视图�
   await click('.lane-toggle'); await loc('#task-q').fill('');
   await button('按分支');
   assert.deepEqual(await colors('.matrix '+card(1)),first);
+  const branchLink = await color('.matrix [data-branch="main"] bdi');
+  assert.equal(await color('.matrix [data-branch="feat/rtl"] bdi'),branchLink);
+  await loc('#project-select').selectOption('0');
+  assert.equal(await color('.matrix th .branch-name'),other[1]);
   await button('列表');
   const row = '.task-table tr:has([data-id="2"])';
   assert.equal(await color(row+' td:nth-child(2)'),first[0]);
@@ -1202,14 +1367,15 @@ test('项目主题色和分支配色在筛选、展开、预览与不同视图�
   assert.equal(await color('#chosen-branches .mono'),second[1]);
   await page.keyboard.press('Escape');
   await click('nav [data-view="git"]');
-  assert.equal(await color('.git-table [data-branch="feat/rtl"] bdi'),second[1]);
+  assert.equal(await color('.git-table [data-branch="feat/rtl"] bdi'),branchLink);
   assert.deepEqual(errors,[]);
 });
 
-test('自定义主题色按项目和分支保存，自动分支跟随项目，单独恢复不清空约定', {timeout:45000}, async t=>{
+test('自定义主题色只影响项目，旧分支颜色不参与显示，编辑和恢复继承后仍保留原值', {timeout:45000}, async t=>{
   const { page, loc, click, submit, closed, synced, select, fill, store, path, errors } = await setup(t);
   await store.update({type:'project.add',data:{name:'甲工程',path,
-    overrides:[{scope:'branch',target:'feat/rtl',guide:'保留说明',verify:'make rtl',base:'main'}]}});
+    overrides:[{scope:'branch',target:'main',color:'#174563'},
+      {scope:'branch',target:'feat/rtl',color:'#336611',guide:'保留说明',verify:'make rtl',base:'main'}]}});
   await store.update({type:'project.add',data:{name:'乙工程'}});
   for (const [projectId,title,branches] of [[1,'主线',['main','feat/rtl']],[1,'联调',['feat/rtl']],[2,'对照',['main']]]) {
     await store.update({type:'task.add',projectId,data:{title,branches}});
@@ -1224,45 +1390,42 @@ test('自定义主题色按项目和分支保存，自动分支跟随项目，�
   const shade = id => color('.task-card[data-id="'+id+'"] .branch-name');
   await page.reload(); await loc('.task-card').waitFor(); await synced();
   const before = await Promise.all([projectColor(),shade(1),shade(2),shade(3)]);
+  assert.equal(new Set(before.slice(1)).size,1);
   await edit();
   assert.equal(await loc('#color-field .color-picker').innerText(),'自动');
   await fill('color','#713859');
   await scope('branch'); await branch('main');
-  const inherited = await loc('#field-scope-color').inputValue();
-  await fill('scope-color','#174563');
+  assert.equal(await page.locator('#project-override input[type=color]').count(),0);
+  assert.equal(await loc('#field-scope-target option:checked').innerText(),'main');
+  assert.equal(await loc('#scope-reset').isVisible(),false);
   await fill('scope-verify','make test'); await click('#scope-reset');
   assert.equal(await loc('#field-scope-verify').inputValue(),'');
-  assert.equal(await loc('#field-scope-color').inputValue(),'#174563');
   await branch('feat/rtl');
-  assert.equal(await loc('#scope-color-field .color-picker').innerText(),'自动');
-  await fill('scope-color','#336611'); await click('#scope-color-field button');
+  assert.match(await loc('#field-scope-target option:checked').innerText(),/已配置/);
   assert.equal(await loc('#field-scope-guide').inputValue(),'保留说明');
+  await fill('scope-verify','make rtl test');
   await scope('worktree');
-  assert.equal(await loc('#scope-color-field').isVisible(),false);
   await scope('branch'); await branch('main');
-  assert.equal(await loc('#field-scope-color').inputValue(),'#174563');
+  assert.equal(await loc('#scope-reset').isVisible(),false);
   await save();
   await page.reload(); await loc('.task-card').waitFor(); await synced();
   assert.equal(await projectColor(),'rgb(113, 56, 89)');
-  assert.equal(await shade(1),'rgb(23, 69, 99)');
-  assert.notEqual(await shade(2),before[2]);
+  assert.equal(await shade(1),before[1]);
+  assert.equal(await shade(2),before[2]);
   assert.equal(await shade(3),before[3]);
   await loc('.task-card[data-id="1"]').hover(); await loc('#task-preview').waitFor();
   assert.equal(await color('#task-preview .branch-name'),await shade(1));
   assert.equal(await color('#task-preview .branch-name bdi'),await shade(2));
   await edit(); await click('#color-field button');
   await scope('branch'); await branch('main');
-  assert.equal(await loc('#field-scope-color').inputValue(),'#174563');
   await page.setViewportSize({width:375,height:660});
   assert.ok(await loc('#panel .dialog-body').evaluate(el=>el.scrollWidth<=el.clientWidth));
-  await click('#scope-color-field button');
-  assert.notEqual(await loc('#field-scope-color').inputValue(),inherited);
   await save(); await board();
   assert.deepEqual(await Promise.all([projectColor(),shade(1),shade(2),shade(3)]),before);
   const [p] = (await store.read()).projects;
-  assert.equal(p.overrides.length,1);
-  const {target,base,guide,verify} = p.overrides[0];
-  assert.deepEqual([target,base,guide,verify],['feat/rtl','main','保留说明','make rtl']);
+  assert.deepEqual(p.overrides.map(row=>[row.target,row.color]),[['main','#174563'],['feat/rtl','#336611']]);
+  const {base,guide,verify} = p.overrides[1];
+  assert.deepEqual([base,guide,verify],['main','保留说明','make rtl test']);
   await click('nav [data-view=projects]'); await click('[data-do=new-project]');
   await fill('name','浅色工程'); await fill('color','#ffffff'); await save();
   const swatch = '.project-table [data-p="3"] [data-color]';
@@ -1271,7 +1434,71 @@ test('自定义主题色按项目和分支保存，自动分支跟随项目，�
   assert.deepEqual(errors,[]);
 });
 
-test('状态列双击全宽平铺，筛选、悬浮、新建和全选只作用于当前列，支持还原', {timeout:45000}, async t=>{
+test('按卡片图标状态搜索和筛选，列表可独立筛选阶段，任务只从看板页头新建', {timeout:45000}, async t=>{
+  const {page,loc,click,button,store,synced,errors} = await setup(t);
+  await store.update({type:'project.add',data:{name:'状态筛选'}});
+  for (const [status,title,extra] of [
+    ['todo','清理已完成列表'], ['doing','编译接口'], ['review','发布接口'], ['review','检查日志'], ['done','构建接口'],
+    ['doing','部署接口',{blocked:'等待回复'}], ['doing','整理日志',{role:'ai',owner:'Codex'}], ['review','维护文档']
+  ]) await store.update({type:'task.add',projectId:1,data:{title,status,branches:['main'],...extra}});
+  await store.update({type:'task.note',id:1,note:'曾进入 review 阶段，已退回'});
+  await store.update({type:'task.return',id:8,version:1,note:'补充说明'});
+  await store.update({type:'task.note',id:4,actor:'AI 验收 · Codex',note:'AI 验收待确认\n需要核实'});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const query = loc('#task-q'), mark = loc('#mark-filter');
+  const cards = () => page.locator('.task-card').evaluateAll(nodes=>nodes.map(el=>el.dataset.id).sort());
+  assert.match(await mark.getAttribute('aria-label'),/状态/);
+  assert.equal(await mark.locator('option[value=""]').innerText(),'全部状态');
+  const choices = await mark.locator('option').evaluateAll(nodes=>nodes.map(el=>el.value).sort());
+  assert.deepEqual(choices,['','todo','doing','review','done','blocked','claimed','executing','queued',
+    'inspecting','stopping','saving','paused','returned','uncertain','unknown'].sort());
+  assert.equal(await page.locator('[data-do=add-task]').count(),1);
+  assert.ok(await loc('.pagehead .primary[data-do=add-task]').isVisible());
+  for (const [text,id] of [['已完成','5'],['进行中','2'],['review','3'],['AI 验收待确认','4'],
+    ['已阻塞','6'],['claimed','7'],['已退回','8']]) {
+    await query.fill(text);
+    assert.deepEqual(await cards(),[id],text);
+  }
+  await query.fill('');
+  await mark.selectOption('doing');
+  assert.deepEqual(await cards(),['2']);
+  await click('.pagehead [data-do=add-task]');
+  assert.equal(await loc('#field-status').inputValue(),'todo');
+  assert.match(await loc('label:has(#field-status)').innerText(),/阶段/);
+  await page.keyboard.press('Escape');
+  await loc('#panel').waitFor({state:'hidden'});
+  await mark.selectOption('claimed');
+  await query.fill('接口');
+  assert.deepEqual(await cards(),[]);
+  await query.fill('日志');
+  await button('按分支');
+  assert.equal(await mark.inputValue(),'claimed');
+  assert.deepEqual(await cards(),['7']);
+  assert.equal(await page.locator('[data-do=add-task]').count(),1);
+  await button('批量管理'); await click('#select-all');
+  assert.equal(await loc('#selection-count').innerText(),'已选 1 项');
+  await button('列表');
+  assert.equal(await mark.inputValue(),'claimed');
+  assert.equal(await loc('.task-table .task-mark').getAttribute('data-state'),'claimed');
+  const stage = loc('#status-filter');
+  assert.equal(await stage.getAttribute('aria-label'),'阶段筛选');
+  assert.deepEqual(await stage.locator('option').allTextContents(),['全部阶段','待处理','进行中','待验收','已完成']);
+  assert.ok((await page.locator('.task-table thead th').allTextContents()).includes('阶段'));
+  assert.equal(await page.locator('.task-table tbody tr').count(),1);
+  await stage.selectOption('review');
+  assert.equal(await page.locator('.task-table tbody tr').count(),0);
+  assert.equal(await loc('#selection-count').innerText(),'已选 0 项');
+  await stage.selectOption('');
+  await button('按阶段');
+  assert.deepEqual(await cards(),['7']);
+  await click('#clear');
+  assert.equal(await mark.inputValue(),'');
+  assert.equal(await page.locator('.lane').count(),4);
+  assert.deepEqual(await cards(),['1','2','3','4','5','6','7','8']);
+  assert.deepEqual(errors,[]);
+});
+
+test('阶段列双击全宽平铺，筛选、悬浮、新建和全选只作用于当前列，支持还原', {timeout:45000}, async t=>{
   const {page,loc,click,act,button,store,synced,closed,errors} = await setup(t);
   await store.update({type:'project.add',data:{name:'分栏项目'}});
   for (let i=0;i<12;i++) {
@@ -1330,7 +1557,7 @@ test('状态列双击全宽平铺，筛选、悬浮、新建和全选只作用�
   assert.ok(await loc('.kanban').evaluate(el=>el.scrollWidth===el.clientWidth));
   await button('列表');
   assert.equal(await page.locator('.task-table tbody tr').count(),12);
-  await button('按状态');
+  await button('按阶段');
   assert.equal(await lanes.count(),4);
   assert.deepEqual(await store.read(),before);
   assert.deepEqual(errors,[]);
@@ -1370,6 +1597,7 @@ test('三种视图多选、筛选、跨项目修改与归档，确认后永久�
   assert.equal(await count(),'已选 2 项');
   await batch('edit');
   assert.ok(await loc('#question button[type=submit]').isDisabled());
+  assert.match(await loc('label:has(#field-batch-status)').innerText(),/阶段/);
   await select('batch-status','doing'); await select('batch-priority','P1');
   await select('batch-role','ai'); await fill('batch-owner','Codex'); await fill('batch-due','2027-02-02');
   await fill('batch-model','custom/model'); await select('batch-effort','medium');
@@ -1385,7 +1613,7 @@ test('三种视图多选、筛选、跨项目修改与归档，确认后永久�
   await act('archive-filter'); await act('batch-start'); await click('#select-all');
   await batch('restore'); await confirm(); await finished();
   assert.equal((await store.read()).tasks.filter(t=>t.archived).length,0);
-  await act('archive-filter'); await button('按状态');
+  await act('archive-filter'); await button('按阶段');
   await act('batch-start'); await click(cards); await click('.task-card[data-id="3"]');
   await batch('delete');
   assert.match(await loc('#question').innerText(),/自动备份.*board\/tasks/);
@@ -1592,14 +1820,14 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     assert.deepEqual(fields,['#001','测试 NoC','P1',title,'feat/rtl+1']);
     await hoverCard();
     const content = await preview.innerText();
-    for (const value of [title,'feat/rtl\nmain','待处理','AI · Codex','确认旧版本与新版本的对照。','验收 0/2','读回提交','复核锁定']) {
+    for (const value of [title,'feat/rtl\nmain','阶段','待处理','AI · Codex','确认旧版本与新版本的对照。','验收 0/2','读回提交','复核锁定']) {
       assert.ok(content.includes(value),value);
     }
     assert.equal(await preview.locator('demo').count(),0);
     assert.doesNotMatch(await text(card),/Codex|验收|确认旧版本/);
     await page.mouse.move(0,0);
     await preview.waitFor({state:'hidden'});
-    await loc('.lane-add[data-status=todo]').focus();
+    await loc('.lane.todo .lane-toggle').focus();
     await page.keyboard.press('Tab');
     await preview.waitFor();
     await page.keyboard.press('Escape');
@@ -1634,7 +1862,7 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await page.keyboard.press('Escape'); await closed();
     await page.setViewportSize(viewport);
   });
-  await expected('搜索、筛选、拖动变更状态、跨分支移动',async()=>{
+  await expected('搜索、筛选、拖动变更阶段、跨分支移动',async()=>{
     await loc('#task-q').fill('无此内容');
     assert.equal(await page.locator(card).count(),0);
     await act('clear'); await loc('#branch-filter').selectOption('1:feat/rtl');
@@ -1653,9 +1881,10 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await page.waitForFunction(()=>Board.task(1).branches.length===1);
     assert.deepEqual((await current()).branches,['main']);
     await button('列表');
+    assert.match(await loc('[data-change-status="1"]').getAttribute('aria-label'),/阶段/);
     await loc('[data-change-status="1"]').selectOption('todo');
     await page.waitForFunction(()=>Board.task(1).status==='todo');
-    await button('按状态');
+    await button('按阶段');
   });
   await expected('复制交接、接收远端 JSON、预览并回填',async()=>{
     await launch();
@@ -1702,6 +1931,7 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await button('Git 分支');
     await click('[data-do=compare][data-branch="feat/rtl"]');
     await loc('.compare-summary').waitFor();
+    assert.equal(await page.locator('[data-do=add-task], [data-do=compare-add]').count(),0);
     assert.match(await text('.commit-list'),/RTL update/);
     await act('bind-commit'); await confirm(); await closed();
     assert.ok((await current()).branches.includes('feat/rtl'));
@@ -1840,5 +2070,154 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await page.waitForFunction(()=>Board.state.projects.length===1);
     assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem(Board.storage+':backup')).projects.map(p=>p.name)),['工程只读']);
   });
+  assert.deepEqual(errors,[]);
+});
+
+test('会话整组执行经确认只启动一次，逐项交付后可另选模型批量验收', {timeout:75000}, async t=>{
+  const script = String.raw`
+    const fs = require('node:fs');
+    const input = fs.readFileSync(0,'utf8');
+    const data = JSON.parse(input.split('\n').find(line=>line.startsWith('{"project"')));
+    const emit = row => console.log(JSON.stringify(row));
+    const model = process.argv[process.argv.indexOf('--model') + 1];
+    let report;
+    if (data.tasks) {
+      fs.appendFileSync('../development.jsonl', JSON.stringify([model,data.tasks.map(t=>t.id).sort()]) + '\n');
+      report = {tasks:data.tasks.map(({id})=>({id,status:'review',result:'完成任务 ' + id,artifacts:id===1?'file.txt':''}))};
+    } else {
+      if (model !== 'gpt-6.2-sol') process.exit(2);
+      const content = fs.readFileSync('file.txt','utf8').trim();
+      emit({type:'item.completed',item:{type:'command_execution',exit_code:0,status:'completed'}});
+      report = data.artifacts === 'file.txt' && content === 'base'
+        ? {verdict:'pass',result:'file.txt 内容符合要求'}
+        : {verdict:'uncertain',result:'缺少构建报告'};
+    }
+    emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(report)}});
+    emit({type:'turn.completed'});
+  `;
+  const { page, loc, act, click, fill, select, confirm, errors, store, path, parent, synced } =
+    await setup(t,{command:[process.execPath,'-e',script,'--']});
+  await store.update({type:'project.add',data:{name:'联调工程',path,base:'main'}});
+  const titles = ['核对 file.txt','核对构建报告'];
+  for (const title of titles) await store.update({type:'task.add',projectId:1,
+    data:{title,session:'演示构建',branches:['main']}});
+  await linkProject(store,1,{init:true});
+  await page.reload(); await synced();
+  const summary = loc('.session-summary');
+  await summary.waitFor();
+  assert.equal(await summary.getAttribute('aria-expanded'),'false');
+  assert.match(await summary.innerText(),/演示构建/);
+  assert.equal(await page.locator('.lane.todo .session-summary').count(),1);
+  await summary.click();
+  assert.equal(await summary.getAttribute('aria-expanded'),'true');
+  assert.deepEqual((await page.locator('.session-body .card-title').allTextContents()).sort(),[...titles].sort());
+  await act('session-run');
+  await loc('#session-plan .run-plan').waitFor({timeout:15000});
+  assert.match(await loc('#session-plan').innerText(),/联调工程[\s\S]*main/);
+  assert.deepEqual((await page.locator('[data-session-task] strong').allTextContents()).sort(),[...titles].sort());
+  assert.ok((await store.read()).tasks.every(row=>row.status==='todo'));
+  await loc('#session-models option[value="custom/model"]').waitFor({state:'attached'});
+  await fill('session-model','custom/model'); await select('session-effort','medium');
+  const started = page.waitForResponse(r=>r.url().endsWith('/api/run/session-start'),{timeout:15000});
+  await confirm();
+  const active = Object.values((await (await started).json()).runs);
+  assert.equal(active.length,2);
+  assert.ok(active[0].sessionRunId && active[0].sessionRunId===active[1].sessionRunId);
+  await loc('[data-do=session-review]').waitFor({timeout:20000});
+  assert.equal(await page.locator('.lane.review .session-summary').count(),1);
+  assert.equal(await page.locator('.lane.todo .session-summary').count(),0);
+  assert.equal((await readFile(join(parent,'development.jsonl'),'utf8')).trim(),'["custom/model",[1,2]]');
+  assert.deepEqual((await store.read()).tasks.map(row=>[row.status,row.result]),[['review','完成任务 1'],['review','完成任务 2']]);
+  assert.deepEqual(await page.locator('.session-body .member-phase').allTextContents(),['待验收','待验收']);
+
+  await act('session-review');
+  await loc('[data-review-ready]').waitFor({timeout:20000});
+  assert.deepEqual((await page.locator('[data-review-state=ready] strong').allTextContents()).sort(),[...titles].sort());
+  await loc('#review-settings input').check();
+  await loc('#review-models option[value="gpt-6.2-sol"]').waitFor({state:'attached'});
+  await fill('review-model','gpt-6.2-sol'); await select('review-effort','high');
+  const reviewing = page.waitForResponse(r=>r.url().endsWith('/api/run/batch'),{timeout:15000});
+  await confirm();
+  const runs = Object.values((await (await reviewing).json()).runs);
+  assert.equal(runs.length,2);
+  assert.ok(runs.every(r=>r.model==='gpt-6.2-sol' && r.effort==='high'));
+  await loc('.batch-review-progress').waitFor();
+  await loc('.batch-review-progress').waitFor({state:'hidden',timeout:25000});
+  const state = await store.read();
+  assert.deepEqual(state.tasks.map(row=>row.status),['done','review']);
+  assert.equal(await page.locator('.lane.review .session-summary').count(),1);
+  assert.ok(state.tasks.every(row=>row.session==='演示构建' && row.model==='custom/model' && row.effort==='medium'));
+  await click('.session-body .task-card[data-id="2"]');
+  assert.match(await loc('.acceptance-result').innerText(),/待确认[\s\S]*缺少构建报告/);
+  assert.ok(await loc('[data-do=approve]').isVisible());
+  assert.deepEqual(errors,[]);
+});
+
+test('工程任务编号用于卡片、排序、搜索及交接，跨工程同号仍定位各自的任务', {timeout:60000}, async t=>{
+  const {page,loc,act,button,click,closed,synced,errors,store,path,git,parent} = await setup(t);
+  const second = await scratch(t);
+  second.git('commit','--allow-empty','-qm','Initial revision');
+  // The first task has desktop ID 1. Its neighbour, not that task, is #001.
+  git('switch','-q','--orphan','board/tasks');
+  const rows = [{id:27,title:'甲的稀疏编号'},{id:1,title:'甲的首项'}];
+  await writeFile(join(path,'tasks.jsonl'),rows.map(row=>JSON.stringify({...row,status:'todo'})).join('\n')+'\n');
+  git('add','tasks.jsonl');
+  git('commit','-qm','Initial tasks');
+  git('switch','-q','main');
+  await store.update({type:'project.add',data:{name:'甲工程',path}});
+  await linkProject(store,1);
+  await store.update({type:'project.add',data:{name:'乙工程',path:second.path}});
+  await store.update({type:'task.add',projectId:2,data:{title:'乙的首项'}});
+  await linkProject(store,2,{init:true});
+  await store.update({type:'project.add',data:{name:'仅桌面'}});
+  await store.update({type:'task.add',projectId:3,data:{title:'未接入任务'}});
+  assert.deepEqual((await store.read()).tasks.map(t=>[t.id,t.repoId]),[[1,27],[2,1],[3,1],[4,undefined]]);
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const card = id => '.task-card[data-id="'+id+'"]';
+  for (const [id,label] of [[1,'#027'],[2,'#001'],[3,'#001'],[4,'#004']]) {
+    assert.equal(await loc(card(id)+' .id').innerText(),label);
+  }
+  await loc('#task-q').fill('甲工程 #1');
+  assert.deepEqual(await page.locator('.task-card .card-title').allTextContents(),['甲的首项']);
+  await loc('#task-q').fill('#001');
+  assert.deepEqual((await page.locator('.task-card .card-title').allTextContents()).sort(),['乙的首项','甲的首项']);
+  await click(card(2));
+  assert.equal(await loc('#field-title').inputValue(),'甲的首项');
+  assert.equal(new URL(page.url()).hash,'#task-2');
+  const heading = await loc('#dialog-title').innerText();
+  assert.match(heading,/甲工程/);
+  assert.deepEqual(heading.match(/#\d+/g),['#001']);
+  assert.doesNotMatch(heading,/工程任务\s*1/);
+  await act('handoff');
+  const brief = () => loc('#brief-text').inputValue();
+  assert.match(await brief(),/#001[^\n]*甲的首项[\s\S]*board\/tasks:tasks\.jsonl.*id=1/);
+  await loc('#brief-mode').selectOption('local');
+  assert.match(await brief(),/ show 2\b[\s\S]* take 2\b/);
+  await loc('#brief-mode').selectOption('remote');
+  const raw = await brief(), reply = JSON.parse(raw.slice(raw.lastIndexOf('\n{')));
+  assert.deepEqual([reply.task,reply.project],[2,1]);
+  await click('#no'); await page.keyboard.press('Escape'); await closed();
+  await loc('#task-q').fill('');
+  await click('[data-mode=list]'); await click('[data-by=id]');
+  assert.deepEqual(await page.locator('.task-table tbody td:first-child button').allTextContents(),
+    ['#027','#004','#001','#001']);
+  await button('协作记录');
+  await loc('#log-q').fill('#001');
+  const links = page.locator('.event [data-do=task]');
+  assert.deepEqual((await links.evaluateAll(items=>items.map(item=>item.dataset.id))).sort(),['2','3']);
+  assert.ok((await links.allTextContents()).every(text=>text.includes('#001')));
+  await click('.event [data-id="3"]');
+  assert.equal(await loc('#field-title').inputValue(),'乙的首项');
+  assert.match(await loc('#dialog-title').innerText(),/乙工程/);
+  await page.keyboard.press('Escape'); await closed();
+  await loc('#log-q').fill('');
+  const download = page.waitForEvent('download');
+  await act('report');
+  const file = join(parent,'report.md');
+  await (await download).saveAs(file);
+  const report = await readFile(file,'utf8');
+  assert.match(report,/#027[^\n]*甲的稀疏编号/);
+  assert.match(report,/#001[^\n]*甲的首项/);
+  assert.match(report,/#001[^\n]*乙的首项/);
   assert.deepEqual(errors,[]);
 });

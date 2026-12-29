@@ -26,7 +26,7 @@
   }
   const offline = location.protocol === 'file:';
   const key = 'engineering-board:offline:v1';
-  const cleanFilter = () => ({ q: '', branch: '', role: '', priority: '', blocked: false, archived: false, status: '' });
+  const cleanFilter = () => ({ q: '', branch: '', role: '', priority: '', mark: '', archived: false, status: '' });
   const A = window.Board = {
     C, $, $$, h, option, options, optList, selectFace, date, today, offline, cleanFilter,
     state: C.blank(), repos: {}, sources: {}, profiles: [], runs: {}, info: {}, view: 'board', mode: 'status', expandedLane: '',
@@ -35,6 +35,7 @@
     activeProjects: () => A.state.projects.filter(p => !p.archived),
     project: id => A.state.projects.find(p => p.id === Number(id)),
     task: id => A.state.tasks.find(t => t.id === Number(id)),
+    taskLabel: t => A.project(t.projectId).name + ' ' + C.taskCode(t),
     repo: id => A.repos[id],
     scoped: () => A.activeProjects().filter(p => !A.pid || p.id === A.pid),
     branchNames: id => {
@@ -292,14 +293,17 @@
         if (JSON.stringify(old) !== JSON.stringify(A.state.projects)) A.refreshGit(true);
       } else {
         const changed = Object.keys(A.runs).join() !== Object.keys(runs).join() ||
-          Object.keys(runs).some(id => runs[id].batchId && runs[id].queued !== A.runs[id].queued);
+          Object.keys(runs).some(id => runs[id].batchId && runs[id].queued !== A.runs[id].queued) ||
+          A.runFilterChanged(runs);
         A.runs = runs;
         if (changed) A.refreshView();
       }
       A.markStale?.();
       A.online = true;
     } catch (error) {
+      const wasOnline = A.online;
       A.online = false;
+      if (wasOnline && A.view === 'board' && (A.markFilter() || $('.session-summary'))) A.results();
       A.refreshRunMarks();
       if (error.status === 403) {
         try { await A.load(); A.refreshView(); A.markStale?.(); A.refreshGit(); } catch {}

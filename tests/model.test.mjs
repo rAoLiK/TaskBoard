@@ -10,6 +10,74 @@ const { apply, blank, ref, validate } = core;
 const starting = () => apply(blank(), { type: 'project.add', data: { name: '测试', base: 'main' } });
 const add = title => ({ type: 'task.add', projectId: 1, data: { title } });
 const task = () => apply(starting(), add('测试多分支'));
+test('会话字段兼容旧任务，批量归组和移除保留阶段，合并时检测并发改名', () => {
+  const legacy = task();
+  delete legacy.tasks[0].session;
+  const first = validate(legacy);
+  assert.equal(first.tasks[0].session,'');
+  for (const session of [null, 1, {}, 'A\nB', 'A\tB', 'A\u2028B', '甲'.repeat(81)]) {
+    assert.throws(() => core.taskFields({title:'校验',session}),/会话/);
+  }
+  const before = apply(first,{type:'task.add',projectId:1,data:{title:'另一项',status:'review',result:'证据'}});
+  const batch = (state,session) => apply(state,{type:'task.batch',op:'edit',data:{session},
+    items:state.tasks.map(({id,version})=>({id,version}))});
+  const name = '组'.repeat(80);
+  const grouped = batch(before,' '+name+' ');
+  assert.ok(grouped.tasks.every(t=>t.session===name && t.version===2));
+  assert.deepEqual(grouped.tasks.map(t=>t.status),['todo','review']);
+  assert.equal(grouped.tasks[1].result,'证据');
+  assert.equal(batch(grouped,name),grouped);
+  const original = before.tasks[0], latest = grouped.tasks[0];
+  assert.equal(core.reconcile(original,{...original,title:'改标题'},latest).merged.session,name);
+  assert.equal(core.reconcile(original,{...original,session:'另一组'},latest).conflicts[0].key,'session');
+  assert.deepEqual(decode(JSON.stringify(grouped)),grouped);
+  assert.ok(batch(grouped,'').tasks.every(t=>t.session==='' && t.version===3));
+});
+
+test('仅调整会话不改变 AI 退回或暂停状态，实际执行回报仍取消重试许可', () => {
+  const first = apply(starting(),{type:'task.add',projectId:1,data:{title:'退回',role:'ai',owner:'Codex',status:'review',result:'证据'}});
+  const returned = apply(first,{type:'task.return',id:1,version:1,note:'需补充用例'});
+  const grouped = apply(returned,{type:'task.edit',actor:'Codex',id:1,version:2,data:{session:'会话甲'}});
+  assert.equal(grouped.events.at(-1).kind,'task.session');
+  assert.equal(grouped.tasks[0].runState,'returned');
+  const paused = apply(grouped,{type:'task.edit',id:1,version:3,actor:'Codex',runState:'paused',data:{},note:'中断'});
+  const changed = apply(paused,{type:'task.batch',actor:'Codex',op:'edit',items:[{id:1,version:4}],data:{session:'会话乙'}});
+  assert.equal(changed.events.at(-1).kind,'task.session');
+  assert.equal(changed.tasks[0].runState,'paused');
+  assert.ok(core.canStart(changed.tasks[0]));
+  const updated = apply(changed,{type:'task.edit',actor:'Codex',id:1,version:5,data:{session:'会话丙',progress:'执行中'}});
+  assert.equal(updated.events.at(-1).kind,'task.edit');
+  assert.equal(updated.tasks[0].runState,undefined);
+  assert.ok(!core.canStart(updated.tasks[0],updated.events));
+});
+
+test('会话执行仅接受同工程同会话的独立任务动作，单项可用，任一冲突整批回滚', () => {
+  let state = apply(starting(),{type:'project.add',data:{name:'第二个工程'}});
+  for (const [projectId, session] of [[1,'A'],[1,'A'],[2,'A'],[1,'a'],[1,'']]) {
+    state = apply(state,{type:'task.add',projectId,data:{title:'任务',session}});
+  }
+  const before = structuredClone(state);
+  const claim = id => ({type:'task.claim',id,version:1,actor:'Codex',runState:'running',
+    data:{role:'ai',owner:'Codex',model:'custom',effort:'high',status:'doing',progress:''}});
+  const run = (...actions) => apply(state,{type:'session.run',actions});
+  assert.throws(()=>run(),/请选择/);
+  assert.throws(()=>run(claim(5)),/同一/);
+  assert.throws(()=>run(claim(1),claim(1)),/重复/);
+  for (const id of [3,4,5]) assert.throws(()=>run(claim(1),claim(id)),/同一/);
+  for (const type of ['session.run','task.delete','task.batch','task.approve','task.return']) {
+    assert.throws(()=>run(claim(1),{...claim(2),type}),/执行操作/);
+  }
+  assert.throws(()=>run(claim(1),{...claim(2),type:'task.edit',data:{status:'done'}}),/阶段/);
+  assert.throws(()=>run(claim(1),{...claim(2),data:{session:'B'}}),/会话/);
+  assert.throws(()=>run(claim(1),{...claim(2),version:2}),e=>e.status===409);
+  const only = run(claim(2));
+  assert.equal(only.tasks[1].runState,'running');
+  assert.equal(only.tasks[1].model,'custom');
+  assert.equal(only.tasks[0].version,1);
+  assert.deepEqual(validate(only),only);
+  assert.deepEqual(state,before);
+});
+
 test('项目、分支、工作树逐项继承，切换分支保留目录约定，旧备份仍可读取', () => {
   const legacy = starting();
   delete legacy.projects[0].overrides;

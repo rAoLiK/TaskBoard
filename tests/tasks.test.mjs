@@ -40,6 +40,39 @@ test('每行一个任务，只保存非默认字段，拒绝无效行和重复�
   }
 });
 
+test('会话执行一次领取和交付各写一条 Git 提交，每条任务保留自己的记录', async t => {
+  const { store, git, view, parent, project } = await fixture(t);
+  await store.update({type:'task.add',projectId:1,data:{title:'第二项',branches:['main']}});
+  await store.update({type:'task.batch',op:'edit',data:{session:'整组'},items:[{id:1,version:1},{id:2,version:1}]});
+  const before = await linkProject(store,1,{init:true});
+  const run = actions => store.update(()=>({type:'session.run',actions}));
+  const claims = before.tasks.map(({id,version})=>({type:'task.claim',id,version,actor:'Codex',
+    data:{role:'ai',owner:'Codex'},runState:'running',note:'领取 '+id}));
+  await assert.rejects(run([claims[0],{...claims[1],version:1}]),e=>e.status===409);
+  assert.deepEqual(await store.read(),before);
+  assert.equal(git('rev-parse','board/tasks'),before.projects[0].taskHead);
+  const running = await run(claims);
+  assert.equal(git('rev-list','--count','board/tasks'),'2');
+  assert.deepEqual(view().map(t=>[t.status,t.note]),[['doing','领取 1'],['doing','领取 2']]);
+  assert.ok(running.tasks.every(t=>t.runState==='running'));
+  const finished = await run([
+    {type:'task.submit',id:1,version:3,actor:'Codex',data:{result:'通过测试'},note:'已交付'},
+    {type:'task.edit',id:2,version:3,actor:'Codex',data:{},runState:'paused',note:'未完成'}
+  ]);
+  assert.equal(git('rev-list','--count','board/tasks'),'3');
+  assert.deepEqual(view().map(t=>[t.status,t.note,t.result]),[['review','已交付','通过测试'],['doing','未完成','']]);
+  assert.deepEqual(finished.events.slice(-2).map(e=>[e.taskId,e.kind,e.note]),[[1,'task.submit','已交付'],[2,'task.edit','未完成']]);
+  assert.equal(finished.tasks[1].runState,'paused');
+  const other = new Store(join(parent,'other'));
+  await other.update({type:'project.add',data:project});
+  await linkProject(other,1);
+  await other.update({type:'task.edit',id:2,version:1,data:{session:'移入另一会话'}});
+  const { state } = await syncTasks(store);
+  assert.equal(state.tasks[1].runState,'paused');
+  assert.equal(state.events.at(-1).kind,'task.session');
+  assert.equal(state.tasks[1].session,'移入另一会话');
+});
+
 test('工程写回人工账号时只清空 AI 名称，保留交付、归档、人工与其他工具', async t => {
   const { store, git, parent } = await fixture(t);
   await writeFile(join(store.dir, 'human-owners.json'), '["Alex.Chen"]');
@@ -238,6 +271,43 @@ test('已写入 Git 但没有收到响应时只能重试完全一致的删除，
   assert.equal(git('rev-list','--count','board/tasks'),'2');
   assert.deepEqual(view().map(t=>t.title),['保留']);
   assert.deepEqual((await syncTasks(store)).state,done);
+});
+
+test('会话随 CLI 新建和领取自动归组，保留显式会话并按工程筛选，Git 省略空字段', async t => {
+  const {store, git, view, parent, project} = await fixture(t);
+  const env = {...process.env, BOARD_DATA:store.dir, CODEX_THREAD_ID:'thread-for-test'};
+  delete env.BOARD_SESSION;
+  const cli = (...args) => JSON.parse(execFileSync(process.execPath,[join(ROOT,'board.mjs'),...args,'--json'],
+    {windowsHide:true,encoding:'utf8',env}));
+  await linkProject(store,1,{init:true});
+  const first = cli('take','1','--as','Codex','--version','1');
+  const second = cli('add','--project','1','--title','同一会话新建');
+  assert.match(first.session,/^Codex-[0-9a-f]{12}$/);
+  assert.equal(first.session,second.session);
+  assert.deepEqual(view().map(t=>t.session),[first.session,first.session]);
+  assert.doesNotMatch(git('show',file),/thread-for-test/);
+  const fresh = new Store(join(parent,'新看板'));
+  await fresh.update({type:'project.add',data:project});
+  assert.deepEqual((await linkProject(fresh,1)).tasks.map(t=>t.session),[first.session,first.session]);
+  env.CODEX_THREAD_ID = 'another-thread';
+  assert.equal(cli('take','2','--as','Codex','--version','1').session,first.session);
+  assert.equal(cli('update','2','--version','2','--clear-session').session,'');
+  assert.equal(Object.hasOwn(JSON.parse(git('show',file).split('\n')[1]),'session'),false);
+  assert.equal(cli('update','2','--version','3','--session',' 联调 ').session,'联调');
+  await store.update({type:'project.add',data:{name:'桌面工程'}});
+  const add = (...args) => cli('add','--project','2','--title','核对接口',...args);
+  assert.notEqual(add().session,first.session);
+  env.BOARD_SESSION = '联调';
+  assert.equal(add().session,'联调');
+  assert.equal(add('--session','独立会话').session,'独立会话');
+  assert.equal(add('--clear-session').session,'');
+  assert.equal(cli('take','6','--role','human','--owner','用户').session,'');
+  delete env.BOARD_SESSION;
+  delete env.CODEX_THREAD_ID;
+  assert.equal(add().session,'');
+  assert.equal(cli('take','7','--as','Codex').session,'');
+  assert.deepEqual(cli('list','--session','联调').map(t=>t.id).sort(),[2,4]);
+  assert.deepEqual(cli('list','--project','1','--session','联调').map(t=>t.id),[2]);
 });
 
 test('独立命令行同步、领取、提交和验收均写入工程，保留接入前最新留言', async t => {

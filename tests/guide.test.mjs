@@ -32,7 +32,7 @@ async function fixture(t) {
   return {store,parent,path,git,state};
 }
 
-test('维护规范的 JSONL 示例和提交前检查可直接运行，识别标题中的优先级',async t=>{
+test('维护规范的 JSONL 示例和提交前检查可直接运行，识别会话名与标题中的优先级问题',async t=>{
   const {parent} = await scratch(t);
   const guide = await guideTemplate();
   const documented = guide.split('\n').filter(line => line.startsWith('| `'))
@@ -43,7 +43,9 @@ test('维护规范的 JSONL 示例和提交前检查可直接运行，识别标�
     assert.ok(guide.includes(value),'规范缺少 '+value);
   }
   const rows = /~~~jsonl\n([\s\S]*?)~~~/.exec(guide)[1];
-  assert.deepEqual(parseTasks(rows).map(row=>row.priority),['P0','P1']);
+  const examples = parseTasks(rows);
+  assert.deepEqual(examples.map(row=>row.priority),['P0','P1']);
+  assert.ok(examples[0].session && examples[0].session === examples[1].session);
   const script = /<<'NODE'\n([\s\S]*?)\nNODE/.exec(guide)[1];
   const check = async body=>{
     const path = join(parent,'tasks.jsonl');
@@ -51,6 +53,9 @@ test('维护规范的 JSONL 示例和提交前检查可直接运行，识别标�
     execFileSync(process.execPath,['-',path],{input:script,stdio:'pipe',windowsHide:true});
   };
   await check(rows);
+  for (const invalid of ['分行\n名称','长'.repeat(81),123]) {
+    await assert.rejects(check(rows.replace(JSON.stringify(examples[0].session),JSON.stringify(invalid))),/session/);
+  }
   await assert.rejects(check(rows.replace('"title":"','"title":"[P0] ')),/priority/);
   await assert.rejects(check(rows.replace('"priority":"P0"','"priority":0')),/priority/);
 });

@@ -180,3 +180,15 @@ test('离线交接拒绝串单、错误版本和非法验收项', ()=>{
   const blocked=T.parseReply(row,JSON.stringify({...reply,blocked:'等待输入'}));
   assert.equal(blocked.status,'doing');
 });
+
+test('普通 HTTP 操作不能伪造整组执行和内部执行状态',async t=>{
+  const {api,store}=await fixture(t);
+  await store.update({type:'project.add',data:{name:'工程'}});
+  const before=await store.update({type:'task.add',projectId:1,data:{title:'准备执行',session:'会话A'}});
+  const claim={type:'task.claim',id:1,version:1,actor:'Codex',runState:'running',data:{role:'ai',owner:'Codex'}};
+  const response=await api('action',{type:'session.run',actions:[claim]});
+  assert.equal(response.status,400);
+  assert.match((await response.json()).error,/整组执行/);
+  assert.equal((await api('action',claim)).status,400);
+  assert.deepEqual(await store.read(),before);
+});

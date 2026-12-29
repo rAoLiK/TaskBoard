@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
+import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import core from './web/model.js';
@@ -24,7 +25,7 @@ const HELP = [
   'project <名称> [--host 连接名] [--path 目录] [--base main]',
   'connections | connect <连接名> --target SSH别名 [--fallback 备用别名]',
   'discover --host 连接名 [--path 服务器目录]',
-  'list [--project 名称或编号] [--status todo] [--role ai] [--branch 分支]',
+  'list [--project 名称或编号] [--session 会话名] [--status todo] [--role ai] [--branch 分支]',
   'show <编号>                          查看任务与协作记录',
   'add --project 名称 --title 标题 [--branch 分支] [--check 验收项]',
   'take <编号> [--as Codex] [--model 模型ID] [--effort high] [--version 版本]',
@@ -37,15 +38,16 @@ const HELP = [
   'export <新文件.json> | restore <备份.json> --yes',
   'pack <迁移包.zip> [--connections]    导出程序与看板数据，可选 SSH 目标',
   '',
-  '状态  todo / doing / review / done    角色  ai / human / none',
+  '阶段  --status todo / doing / review / done    角色  ai / human / none',
+  '会话  add、take、update 可用 --session 会话名 指定，--clear-session 取消分组',
   '多值  --branch、--check、--commit 可重复。--json 输出结构化结果。',
   '完整选项与并发用法见 README.md。'
 ].join('\n');
 
-const booleans = ['help','yes','json','archived','unblock','clear-branches','connections','init'];
+const booleans = ['help','yes','json','archived','unblock','clear-branches','clear-session','connections','init'];
 const repeated = ['branch','check','commit','pass'];
 const strings = ['port','path','host','target','fallback','base','guide','as','version','project','role','owner','title',
-  'priority','description','due','status','blocked','text','progress','result','artifacts','model','effort'];
+  'priority','description','due','status','session','blocked','text','progress','result','artifacts','model','effort'];
 const options = Object.fromEntries([...booleans, ...strings, ...repeated].map(name => [name,
   { type: booleans.includes(name) ? 'boolean' : 'string', multiple: repeated.includes(name) }]));
 
@@ -55,9 +57,17 @@ function projectFor(state, value) {
   return p;
 }
 
+// Only the invoking CLI knows which conversation is creating or claiming a task.
+// Never assign the board server's ambient thread to unrelated browser requests.
+function currentSession() {
+  const { BOARD_SESSION, CODEX_THREAD_ID } = process.env;
+  if (BOARD_SESSION !== undefined) return BOARD_SESSION;
+  return CODEX_THREAD_ID ? 'Codex-' + createHash('sha256').update(CODEX_THREAD_ID).digest('hex').slice(0,12) : '';
+}
+
 function form(v, old) {
   const data = {};
-  for (const key of ['role','owner','model','effort','title','priority','description','due','status','blocked','progress','result','artifacts']) {
+  for (const key of ['role','owner','model','effort','title','priority','session','description','due','status','blocked','progress','result','artifacts']) {
     if (v[key] !== undefined) data[key] = v[key];
   }
   if (v.unblock) data.blocked = '';
@@ -80,6 +90,11 @@ async function main() {
   const store = new Store();
   if (!cmd || cmd === 'help' || v.help) { console.log(HELP); return; }
   ensure(!extras.length, '参数过多，含空格的文本请加引号');
+  if (v.session !== undefined || v['clear-session']) {
+    ensure(['add','take','update'].includes(cmd) || cmd === 'list' && !v['clear-session'], '此命令不支持指定会话');
+    ensure(v.session === undefined || !v['clear-session'], '--session 和 --clear-session 不能同时使用');
+    v.session = v['clear-session'] ? '' : v.session.trim();
+  }
   if (['start','open','serve','stop'].includes(cmd)) {
     await serviceCommand(cmd, store, v.port === undefined ? undefined : Number(v.port));
     return;
@@ -143,9 +158,10 @@ async function main() {
     const p = v.project ? projectFor(state, v.project) : null;
     const rows = state.tasks.filter(t => (v.archived ? t.archived || byId(t.projectId).archived : !t.archived && !byId(t.projectId).archived)
       && (!p || t.projectId === p.id) && (!v.status || t.status === v.status) && (!v.role || t.role === v.role)
+      && (v.session === undefined || t.session === v.session)
       && (!v.owner || t.owner === v.owner) && (!v.branch || v.branch.some(b => t.branches.includes(b))));
     emit(rows, rows.map(t => [code(t.id), 'v' + t.version, byId(t.projectId).name, STATUS[t.status], t.priority,
-      owner(t), t.branches.join(','), t.title, t.blocked ? '阻塞' : ''].join('\t')).join('\n'));
+      owner(t), t.branches.join(','), t.title, t.blocked ? '阻塞' : '', t.session].join('\t')).join('\n'));
     return;
   }
   if (cmd === 'show') {
@@ -193,6 +209,7 @@ async function main() {
     action = { type: 'project.add', data: { name: value, host: v.host || '',
       path: v.host ? v.path : v.path ? portablePath(localPath(v.path)) : '', base: v.base || '', guide: v.guide || '' } };
   } else if (cmd === 'add') {
+    v.session ??= currentSession();
     action = { type: 'task.add', projectId: projectFor(state, v.project).id, data: form(v) };
   } else {
     const types = { take: 'claim', update: 'edit', submit: 'submit', note: 'note', approve: 'approve', return: 'return', archive: 'archive', unarchive: 'archive' };
@@ -203,6 +220,7 @@ async function main() {
     if (cmd === 'take') {
       data.role = v.role || (isHuman(v.owner ?? v.as) ? 'human' : 'ai');
       data.owner = v.owner ?? v.as ?? (human ? '' : 'Codex');
+      if (data.role === 'ai' && !t.session) data.session ??= currentSession();
     }
     action = { type: 'task.' + types[cmd], id, version: v.version ? Number(v.version) : t.version, data };
   }

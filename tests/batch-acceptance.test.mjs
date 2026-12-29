@@ -8,7 +8,7 @@ import { Store } from '../lib/store.mjs';
 import { linkProject } from '../lib/task-sync.mjs';
 import { scratch, testAgent } from './fixture.mjs';
 
-async function fixture(t, rows, { gated = false } = {}) {
+async function fixture(t, rows, { gated = false, agent } = {}) {
   const { parent, path, git } = await scratch(t);
   const file = join(path, 'file.txt');
   await writeFile(file, 'base\n');
@@ -22,7 +22,7 @@ async function fixture(t, rows, { gated = false } = {}) {
       owner:'林禾', result:'已生成文件', artifacts:'file.txt', ...row
     } });
   }
-  const runner = createRunner(store, gated ? testAgent('acceptance', 0, parent) : testAgent('acceptance', 400));
+  const runner = createRunner(store, agent ?? (gated ? testAgent('acceptance', 0, parent) : testAgent('acceptance', 400)));
   t.after(() => runner.close());
   const prepare = async () => {
     const { projects, tasks } = await store.read();
@@ -170,4 +170,47 @@ test('跨工程排队时重新核对各自的工作树，拒绝使用确认后�
   const event = events.findLast(e=>e.taskId===3);
   assert.equal(event.kind,'task.note');
   assert.match(event.note,/工作树.*变化/);
+});
+
+test('整组执行从任一成员停止后全部暂停，领取和停止各只写一次任务分支', async t => {
+  const row = {status:'todo',session:'一组开发任务',role:'none',owner:'',result:'',artifacts:''};
+  const { store, runner, running, finish, git } = await fixture(t,[row,row],{agent:testAgent('review',60000)});
+  const initial = await linkProject(store,1,{init:true});
+  const items = initial.tasks.map(({id,version})=>({id,version}));
+  const { key } = await runner.prepareSession({items,projectVersion:initial.projects[0].version,agent:'Codex'});
+  await assert.rejects(runner.start({key}),/整组/);
+  const { runs, state } = await runner.startSession({key,model:'custom',effort:'high'});
+  assert.ok(runs[1].sessionRunId);
+  assert.equal(runs[1].sessionRunId,runs[2].sessionRunId);
+  assert.equal(runs[1].sessionSize,2);
+  assert.ok(state.tasks.every(task=>task.runState==='running' && task.status==='doing' &&
+    task.owner==='Codex' && task.model==='custom' && task.effort==='high'));
+  assert.equal(git('rev-list','--count','board/tasks'),'2');
+  await running(1,2);
+  runner.stop({id:2,runId:runs[2].id});
+  const stopped = await finish();
+  assert.ok(stopped.tasks.every(task=>task.runState==='paused' && !task.blocked && task.version===3));
+  assert.deepEqual(stopped.events.slice(-2).map(e=>[e.taskId,e.kind]),[[1,'task.edit'],[2,'task.edit']]);
+  assert.equal(git('rev-list','--count','board/tasks'),'3');
+  const rows = git('show','board/tasks:tasks.jsonl').split('\n').map(line=>JSON.parse(line));
+  assert.ok(rows.every(task=>task.status==='doing' && !task.result && task.note.includes('停止')));
+});
+
+test('整组执行拒绝分支不一致、漏选及确认后被其他会话领取的任务', async t => {
+  const row = {status:'todo',session:'同一会话',role:'ai',owner:'Codex',result:'',artifacts:''};
+  const { store, runner } = await fixture(t,[row,{...row,branches:['feature']}]);
+  const plan = async (count=2) => {
+    const { projects, tasks } = await store.read();
+    const items = tasks.slice(0,count).map(({id,version})=>({id,version}));
+    return runner.prepareSession({items,projectVersion:projects[0].version,agent:'Codex'});
+  };
+  await assert.rejects(plan(),/开发分支/);
+  await assert.rejects(plan(1),e=>e.status===409);
+  await store.update({type:'task.edit',id:2,version:1,data:{branches:['main']}});
+  const { key } = await plan();
+  const before = await store.update({type:'task.claim',id:2,version:2,actor:'Claude',data:{role:'ai',owner:'Claude'}});
+  await assert.rejects(runner.startSession({key}),e=>e.status===409);
+  await assert.rejects(plan(),e=>e.status===409);
+  assert.deepEqual(runner.list(),{});
+  assert.deepEqual(await store.read(),before);
 });

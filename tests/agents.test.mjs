@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { agentCode, createRunner } from '../lib/agents.mjs';
 import { streamEntry } from '../lib/connections.mjs';
-import { agentArgs, agentEvent } from '../lib/agent-worker.mjs';
+import { agentArgs, agentEvent, readReport } from '../lib/agent-worker.mjs';
 import { Store } from '../lib/store.mjs';
 import { linkProject } from '../lib/task-sync.mjs';
 import { comparison, inspectOne } from '../lib/connections.mjs';
@@ -44,6 +44,65 @@ async function until(predicate) {
     await delay(50);
   }
 }
+
+test('会话报告按工程编号逐项清洗，顺序无关，任何缺项、重复或非法结果均拒收整份', () => {
+  const first = { id:11, status:'review', result:'  已完成\x00检查  ', artifacts:'a'.repeat(8001) };
+  const second = { id:29, status:'blocked', result:'缺少权限 Bearer sample', artifacts:'' };
+  const read = data => readReport(JSON.stringify(data), { sessionTaskIds:[11,29] });
+  assert.deepEqual(read({tasks:[second,first]}), {tasks:[
+    { ...first, result:'已完成检查', artifacts:'a'.repeat(8000) },
+    { ...second, result:'缺少权限 [已隐藏]' }
+  ]});
+  for (const bad of [first, {}, {tasks:[first]}, {tasks:[first,second,second]}, {tasks:[first,null]},
+    ...[{id:11},{id:42},{id:'29'},{status:'done'},{result:'\x00'},{result:3},{artifacts:[]},{extra:true}]
+      .map(change => ({tasks:[first,{...second,...change}]}))]) {
+    assert.throws(() => read(bad), e=>e.status===409);
+  }
+});
+
+test('同一开发分支的会话只执行一次，逆序回报会分别提交验收和记录阻塞', async t => {
+  const script = String.raw`
+    const fs = require('node:fs');
+    const prompt = fs.readFileSync(0,'utf8');
+    const { tasks } = JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"project"')));
+    fs.appendFileSync('calls.jsonl', JSON.stringify(tasks.map(t=>t.id)) + '\n');
+    const reports = tasks.reverse().map(({id}) => id === 1
+      ? {id,status:'review',result:'完成接口验证',artifacts:'check.txt'}
+      : {id,status:'blocked',result:'缺少样本',artifacts:''});
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({tasks:reports})}}));
+    console.log(JSON.stringify({type:'turn.completed'}));
+  `;
+  const { store, path, runner, git, task } = await fixture(t,
+    { command:[process.execPath,'-e',script,'--'] }, { session:'联调' });
+  // Place desktop task 2 in a different project. Project-local task 2 is desktop task 3.
+  await store.update({type:'project.add',data:{name:'另一个工程'}});
+  await store.update({type:'task.add',projectId:2,data:{...task,title:'无关任务'}});
+  await store.update({type:'task.add',projectId:1,data:{...task,title:'检查样本',branches:['feat/rtl']}});
+  const prepare = async () => {
+    const state = await store.read();
+    return runner.prepareSession({
+      items:[1,3].map(id=>({id,version:state.tasks.find(t=>t.id===id).version})),
+      projectVersion:state.projects[0].version,agent:'Codex',model:'',effort:''
+    });
+  };
+  await assert.rejects(prepare(),/分支/);
+  await store.update({type:'task.edit',id:3,version:1,data:{branches:['main']}});
+  await linkProject(store,1,{init:true});
+  const before = await store.read();
+  const plan = await prepare();
+  const { runs } = await runner.startSession({key:plan.key,model:'',effort:''});
+  assert.deepEqual(Object.keys(runs),['1','3']);
+  await until(() => !Object.keys(runner.list()).length);
+  assert.equal((await readFile(join(path,'calls.jsonl'),'utf8')).trim(),'[1,2]');
+  const state = await store.read();
+  const get = id => state.tasks.find(t=>t.id===id);
+  assert.deepEqual([get(1).status,get(1).result,get(1).artifacts],['review','完成接口验证','check.txt']);
+  assert.equal(get(3).status,'doing');
+  assert.match(get(3).blocked,/缺少样本/);
+  assert.deepEqual(get(2),before.tasks.find(t=>t.id===2));
+  const rows = git('show','board/tasks:tasks.jsonl').split('\n').map(line=>JSON.parse(line));
+  assert.deepEqual(rows.map(row=>[row.id,row.status]),[[1,'review'],[2,'doing']]);
+});
 
 test('未指定模型或思考等级时不传相应参数，三个工具的参数各自独立', () => {
   for (const agent of ['Codex','Claude','Antigravity']) {

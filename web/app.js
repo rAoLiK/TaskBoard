@@ -167,14 +167,14 @@
     }
     if (t.status === status && !data.branches) return;
     if (status === 'done' && t.status !== 'done' && t.checks.some(c=>!c.done)) {
-      if (!await A.ask('验收项尚未全部勾选', '仍将 ' + C.code(t.id) + ' 标为已完成？','标为完成','',true)) { A.render(); return; }
+      if (!await A.ask('验收项尚未全部勾选', '仍将 ' + A.taskLabel(t) + ' 标为已完成？','标为完成','',true)) { A.render(); return; }
     }
     if (data.branches && !data.branches.length && t.branches.length > 1) {
       if (!await A.ask('移除所有关联分支？','任务将保留在原项目内。','移除关联','',true)) return;
     }
     await A.save({ type: 'task.edit', id:t.id, version:t.version, data });
     A.render();
-    A.toast(C.code(t.id) + '　' + C.STATUS[status] + (data.branches ? '　' + (dest.branch || '未关联分支') : ''));
+    A.toast(A.taskLabel(t) + '　' + C.STATUS[status] + (data.branches ? '　' + (dest.branch || '未关联分支') : ''));
   }
 
   async function action(el) {
@@ -194,8 +194,12 @@
         });
         break;
       case 'backup': return A.openBackup();
-      case 'clear': A.filter = A.cleanFilter(); return redraw(el, '#task-q');
+      case 'clear':
+        A.expandedLane = '';
+        A.filter = A.cleanFilter();
+        return redraw(el, '#task-q');
       case 'archive-filter':
+        A.expandedLane = '';
         A.filter = { ...A.cleanFilter(), archived:!A.filter.archived };
         return redraw(el, '[data-do=archive-filter]');
       case 'mode':
@@ -204,6 +208,8 @@
         A.filter.status = '';
         return redraw(el, '.segments [aria-pressed=true]');
       case 'toggle-lane': return toggleLane(el.closest('.lane').dataset.drop);
+      case 'session-toggle': case 'session-show': case 'session-run': case 'session-review': case 'session-stop':
+        return A.sessions.action(el);
       case 'sort': {
         const left = el.closest('.scroll').scrollLeft;
         A.sort = d.by;
@@ -226,14 +232,13 @@
         break;
       }
       case 'add-task': {
-        let p = pid || A.pid;
-        let branch = d.branch;
-        if (!pid && A.filter.branch && A.filter.branch !== 'none') {
+        let p = A.pid, branch;
+        if (A.filter.branch && A.filter.branch !== 'none') {
           const pos = A.filter.branch.indexOf(':');
           p = Number(A.filter.branch.slice(0,pos));
           branch = A.filter.branch.slice(pos+1);
         } else if (A.filter.branch === 'none') branch = '';
-        return A.openTask(0,{ p, branch, status:d.status });
+        return A.openTask(0,{ p, branch });
       }
       case 'new-project': return A.openProject(0,d.host);
       case 'project-archive-filter':
@@ -267,6 +272,7 @@
   $('#main').addEventListener('change', e => {
     const el = e.target;
     if (el.id === 'project-select') return selectProject(el.value);
+    if (el.dataset.selectSession) return A.sessions.select(el);
     if (el.dataset.selectProject) {
       const id = Number(el.dataset.selectProject);
       if (el.checked) A.selection.set(id, project(id).version);
@@ -284,7 +290,7 @@
       A.guard(() => move(t,target));
       return;
     }
-    if (el.dataset.filter) A.filter[el.dataset.filter] = el.type === 'checkbox' ? el.checked : el.value;
+    if (el.dataset.filter) A.filter[el.dataset.filter] = el.value;
     else if (el.id === 'remote-refs') A.remoteRefs = el.checked;
     else if (el.id === 'show-empty') {
       A.showEmptyRefs = el.checked;
@@ -314,7 +320,7 @@
     const t = task(card.dataset.id);
     A.drag = { t, from:card.closest('[data-drop]')?.dataset.branch };
     e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain',C.code(t.id));
+    e.dataTransfer.setData('text/plain',A.taskLabel(t));
     card.classList.add('dragging');
   });
   document.addEventListener('dragover', e => {
@@ -351,7 +357,7 @@
       e.preventDefault();
       preview.scrollTop += e.key === 'ArrowDown' ? 48 : -48;
     } else if (e.key === '/') { e.preventDefault(); $('.search')?.focus(); }
-    else if (e.key.toLowerCase() === 'n' && A.view === 'board') { e.preventDefault(); A.openTask(); }
+    else if (e.key.toLowerCase() === 'n' && A.view === 'board') { e.preventDefault(); $('[data-do=add-task]')?.click(); }
   });
 
   async function start() {

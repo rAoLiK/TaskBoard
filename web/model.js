@@ -27,8 +27,8 @@
   const FORMAT = 'engineering-board';
   const MAX_BYTES = 32 * 1024 * 1024;
   const FIELDS = {
-    title: '标题', status: '状态', priority: '优先级', role: '负责人', owner: '负责人',
-    model: '模型', effort: '思考等级',
+    title: '标题', status: '阶段', priority: '优先级', role: '负责人', owner: '负责人',
+    model: '模型', effort: '思考等级', session: '会话',
     branches: '关联分支', due: '截止日', description: '任务说明', checks: '验收项',
     progress: '执行进度', result: '交付结果', commits: '提交', artifacts: '产物', blocked: '阻塞原因'
   };
@@ -158,8 +158,9 @@
     }
     const fields = {
       title: clean(data.title, 160, '任务标题', true),
-      status: choice(data.status ?? 'todo', Object.keys(STATUS), '任务状态'),
+      status: choice(data.status ?? 'todo', Object.keys(STATUS), '任务阶段'),
       priority: choice(data.priority ?? 'P2', PRIORITY, '优先级'),
+      session: clean(data.session === undefined ? '' : data.session, 80, '会话名称'),
       role, owner, model, effort,
       branches: unique(list(data.branches ?? [], 32, '分支', ref)),
       due: date(data.due ?? ''),
@@ -178,6 +179,7 @@
       artifacts: clean(data.artifacts ?? '', 8000, '产物路径', false, true),
       blocked: clean(data.blocked ?? '', 1000, '阻塞原因', false, true)
     };
+    ensure(!/[\u0085\u2028\u2029]/.test(fields.session), '会话名称须为单行文本');
     ensure(fields.status !== 'done' || !fields.blocked, '请先解除阻塞，再完成任务');
     return fields;
   }
@@ -190,7 +192,7 @@
     let edited = false;
     for (let i = events.length - 1; i >= 0; i--) {
       const e = events[i];
-      if (e.taskId !== t.id) continue;
+      if (e.taskId !== t.id || e.kind === 'task.session') continue;
       if (e.kind === 'task.return') return edited ? 'returned' : undefined;
       if (e.actor !== '人工' || !['task.edit','task.note'].includes(e.kind)) break;
       if (e.kind === 'task.edit') edited = true;
@@ -238,6 +240,9 @@
     };
   }
   function code(id) { return '#' + String(id).padStart(3, '0'); }
+  // Only for people and the project task file. Routes and actions use task.id.
+  const taskNumber = t => t.repoId ?? t.id;
+  const taskCode = t => code(taskNumber(t));
   function owner(task) {
     return ROLE[task.role] + (task.owner ? ' · ' + task.owner : '');
   }
@@ -319,6 +324,11 @@
     ensure(action.version === row.version, '此项已被其他窗口或 AI 更新。请保留草稿，刷新后再提交。', 409);
   }
   function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+  // Regrouping a task is independent of its execution and review history.
+  function sessionOnly(before, after) {
+    return !!before && before.session !== after.session && before.archived === after.archived && before.note === after.note &&
+      Object.keys(FIELDS).every(key => key === 'session' || same(before[key], after[key]));
+  }
   // Rebase a human draft onto a newer record without writing or silently resolving disagreements.
   function reconcile(original, input, latest) {
     ensure(latest && latest.id === original.id && latest.projectId === original.projectId
@@ -437,7 +447,7 @@
     if (op === 'delete') return purge(current, [], [...selected]);
     if (op === 'edit') {
       const keys = Object.keys(object(action.data));
-      ensure(keys.length && keys.every(k => ['status','priority','role','owner','model','effort','due'].includes(k)
+      ensure(keys.length && keys.every(k => ['status','priority','role','owner','model','effort','due','session'].includes(k)
         && typeof action.data[k] === 'string'), '请选择有效的批量修改字段');
       ensure(!keys.includes('owner') || keys.includes('role'), '请选择责任方');
       ensure(!keys.some(k => k === 'model' || k === 'effort') || action.data.role === 'ai', '请指定 AI 责任方');
@@ -445,10 +455,11 @@
     const state = { ...current, tasks: current.tasks.slice(), projects: current.projects.slice(), events: current.events.slice() };
     for (const old of selected) {
       const t = { ...old, version: old.version + 1, updated: now };
-      let summary;
+      let summary, kind = op === 'edit' ? 'task.edit' : 'task.archive';
       if (op === 'edit') {
         Object.assign(t, editFields(old, action.data));
-        updateRunState(t,old,action);
+        if (sessionOnly(old, t)) kind = 'task.session';
+        else updateRunState(t,old,action);
         summary = changed(old, t);
         if (!summary) continue;
       } else {
@@ -456,16 +467,39 @@
         summary = t.archived ? '归档任务' : '恢复任务';
       }
       state.tasks[indices.get(t.id)] = t;
-      append(state, actor, op === 'edit' ? 'task.edit' : 'task.archive', projects.get(t.projectId), t, summary, '', now);
+      append(state, actor, kind, projects.get(t.projectId), t, summary, '', now);
     }
     return state.revision === current.revision ? current : state;
+  }
+  // The runner supplies one normal task action per row. Only the completed
+  // snapshot reaches the store, so a failed row cannot leave a partial claim.
+  function sessionRun(current, actions, now) {
+    const items = list(actions, 100000, '会话任务', item => object(item));
+    ensure(items.length, '请选择会话任务');
+    const group = task(current, items[0].id), ids = new Set();
+    let next = current;
+    for (const item of items) {
+      choice(item.type, ['task.claim','task.edit','task.submit'], '会话执行操作');
+      const t = task(current, item.id);
+      ensure(!ids.has(t.id), '会话任务重复', 409);
+      ids.add(t.id);
+      ensure(t.session && t.projectId === group.projectId && t.session === group.session,
+        '请选择同一项目、同一会话中的任务', 409);
+      ensure(!Object.hasOwn(item.data ?? {}, 'session'), '执行时不能变更任务会话');
+      ensure(!t.blocked && ['todo','doing'].includes(t.status), '任务已阻塞或阶段已变更', 409);
+      ensure(item.type !== 'task.edit' || item.data?.status === undefined || item.data.status === 'doing',
+        '会话执行不能直接修改任务阶段');
+      next = apply(next, item, now);
+    }
+    return next;
   }
   // Returns a new snapshot. A failed operation never mutates its input.
   function apply(current, action, now = new Date().toISOString()) {
     object(action);
     const actor = clean(action.actor ?? '人工', 100, '操作者', true);
     const note = clean(action.note ?? '', 20000, '记录内容', false, true);
-    const kind = action.type;
+    let kind = action.type;
+    if (kind === 'session.run') return sessionRun(current, action.actions, now);
     if (kind === 'task.batch' || kind === 'task.delete') return taskBatch(current, action, actor, now);
     if (['project.batch','project.archive','project.delete'].includes(kind)) return projectBatch(current, action, actor, note, now);
     if (kind === 'restore') {
@@ -558,7 +592,7 @@
           patch.status = 'review';
           summary = '提交验收';
         } else if (kind === 'task.approve' || kind === 'task.return') {
-          ensure(old.status === 'review', '任务不在待验收状态', 409);
+          ensure(old.status === 'review', '任务不在待验收阶段', 409);
           const passed = kind === 'task.approve';
           ensure(passed || note, '请填写退回原因');
           patch.status = passed ? 'done' : 'doing';
@@ -570,7 +604,8 @@
         ensure(diff || note, '未发现修改');
         summary = [summary, diff].filter(Boolean).join(' · ') || '留言';
       }
-      updateRunState(t,old,action);
+      if (kind === 'task.edit' && !note && !action.runState && sessionOnly(old, t)) kind = 'task.session';
+      else updateRunState(t,old,action);
       if (old.progress !== t.progress) progress = t.progress;
       state.tasks[state.tasks.indexOf(old)] = t;
     }
@@ -580,6 +615,6 @@
     append(state, actor, kind, p, t, summary, message, now);
     return state;
   }
-  return { STATUS, ROLE, AI_TOOLS, REVIEWERS, EFFORT, agyLevel, validModel, validEffort, agentName, PRIORITY, FORMAT, MAX_BYTES, BoardError, ensure, blank, ref, project, task, owner, code,
-    validate, apply, reconcile, taskFields, sourceFields, changed, append, purge, taskChanges, treeKey, settingsFor, executionState, canStart };
+  return { STATUS, ROLE, AI_TOOLS, REVIEWERS, EFFORT, agyLevel, validModel, validEffort, agentName, PRIORITY, FORMAT, MAX_BYTES, BoardError, ensure, blank, ref, project, task, owner, code, taskNumber, taskCode,
+    validate, apply, reconcile, taskFields, sourceFields, sessionOnly, changed, append, purge, taskChanges, treeKey, settingsFor, executionState, canStart };
 });

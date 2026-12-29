@@ -15,11 +15,12 @@
     const tree = repo?.worktrees?.find(w => w.branch === branch && branch);
     const settings = core.settingsFor(p, branch, repo);
     const lines = [
-      '# 任务 ' + core.code(task.id) + '  ' + task.title,
+      '# 任务 ' + core.taskCode(task) + '  ' + task.title,
       '', '项目　' + p.name,
-      '状态　' + core.STATUS[task.status] + ' / ' + task.priority + ' / ' + core.owner(task)
+      '阶段　' + core.STATUS[task.status] + ' / ' + task.priority + ' / ' + core.owner(task)
     ];
     const add = (title, text) => { if (text) lines.push('', '## ' + title, '', text); };
+    if (task.session) lines.push('会话　' + task.session);
     if (task.model) lines.push('模型　' + task.model);
     if (task.effort) lines.push('思考等级　' + task.effort);
     if (p.host) lines.push('SSH 连接　' + p.host + (options.target ? '（' + options.target + '）' : ''));
@@ -70,6 +71,7 @@
         commands.push('请将 BOARD_DATA 环境变量设为 ' + options.dataDir + '。');
       }
       commands.push('先读取 ' + options.cli.replace(/board\.mjs$/,'AGENTS.md') + ' 中的最新看板约定。');
+      if (task.repoId) commands.push('以下桌面命令使用全局编号，请保留命令中的编号。');
       commands.push('核对任务版本、目标分支和已有改动。保留他人工作，遇到阻塞请在看板说明。');
       if (core.executionState(task,state.events) === 'returned') {
         commands.push('本任务已退回。仅在用户指定你接手后，先用 update --progress 回报当前步骤，不要再次 take。');
@@ -91,6 +93,7 @@
     if (options.remoteReply && !task.archived && task.status !== 'done') {
       add('交付格式', [
         '先核对目标分支及工作树，保留已有改动。请按实际情况填入下列 JSON，交回看板确认。',
+        '请保留模板里的 task、project 和 version。task 为桌面全局编号。',
         'passed 为已有证据的验收项序号，从 1 开始。commits 只填实际提交号。遇到阻塞时填写 blocked。',
         '', JSON.stringify(replyTemplate(task), null, 2)
       ].join('\n'));
@@ -104,8 +107,9 @@
       if (!rows.length) continue;
       lines.push('## ' + label + '（' + rows.length + '）', '');
       for (const t of rows) {
-        lines.push('### ' + core.code(t.id) + '  ' + t.title, '',
+        lines.push('### ' + core.taskCode(t) + '  ' + t.title, '',
           [core.project(state, t.projectId).name, t.priority, core.owner(t), t.branches.join('、'), t.due].filter(Boolean).join(' / '), '');
+        if (t.session) lines.push('会话　' + t.session, '');
         if (t.blocked) lines.push('阻塞　' + t.blocked, '');
         if (t.description) lines.push(t.description, '');
         if (t.checks.length) lines.push(...t.checks.map(c => '- [' + (c.done ? 'x' : ' ') + '] ' + c.text), '');

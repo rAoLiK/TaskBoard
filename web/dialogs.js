@@ -204,13 +204,12 @@
   function chosen() {
     $('#chosen-branches').innerHTML = A.editor.branches.map((name,i) => {
       const row = A.branch(A.editor.pid,name);
-      return `<div class="chosen"><span class="mono split" ${A.theme(A.editor.pid,name)}>${h(name)}</span>
+      return `<div class="chosen"><span class="mono split branch-name">${h(name)}</span>
         <span class="small subtle">${row ? row.worktree ? '已检出' : row.remote ? '远端跟踪' : '本地' :
           repo(A.editor.pid)?.kind === 'repo' ? '引用不存在' : ''}</span>${gap}
         ${i ? button('main-ref','设为开发分支','link small','data-index="' + i + '"') : ''}
         ${button('remove-ref','移除','link small','data-index="' + i + '"')}</div>`;
     }).join('');
-    A.paintThemes($('#chosen-branches'));
   }
   function addRef() {
     if (!val('branch')) return;
@@ -376,6 +375,21 @@
     return suggestions;
   }
 
+  function sessionOptions(pid) {
+    const names = new Set(A.state.tasks.filter(t => t.projectId === pid && !t.archived && t.session).map(t => t.session));
+    return optList([...names].sort((a,b) => a.localeCompare(b,'zh-CN')));
+  }
+  function sessionField(pid, value, batch = false) {
+    const name = batch ? 'batch-session' : 'session';
+    const list = pid ? `list="${name}-data"` : '';
+    const placeholder = batch ? '不修改' : '选填，输入或选择会话';
+    return `<label class="session-field">会话${input(name,value,`maxlength="80" placeholder="${placeholder}" autocomplete="off" ${list}`)}</label>
+      ${pid ? `<datalist id="${name}-data">${sessionOptions(pid)}</datalist>` : ''}`;
+  }
+  function requireSessionSupport() {
+    C.ensure(A.offline || A.info.taskSessions,'请重启看板服务并刷新页面后再设置会话');
+  }
+
   // Only surface a verdict for the latest delivery. Later edits or another
   // submission leave the old verdict in the history rather than in the form.
   function acceptanceResult(id) {
@@ -402,14 +416,14 @@
     if (!p) return A.openProject();
     const events = A.state.events.filter(e => e.taskId === t?.id).reverse();
     const r = repo(pid);
-    const status = t?.status || defaults.status || A.expandedLane || 'todo';
+    const status = t?.status || A.expandedLane || 'todo';
     const branches = t ? [...t.branches] : defaults.branch !== undefined ? [defaults.branch].filter(Boolean) :
       A.pid && r?.head ? [r.head] : [];
     const role = t?.role || 'none';
     const run = t && A.runs[t.id];
     const verdict = t && !run && !defaults.draft ? acceptanceResult(t.id) : '';
     const locked = !!run || t?.archived || p.archived || (A.offline && !!p.taskHead);
-    const heading = t ? `<span class="id">${C.code(t.id)}</span>　<span ${A.theme(pid)}>${h(p.name)}</span>${p.taskHead ? '　工程任务 ' + t.repoId : ''}${t.archived || p.archived ? '　已归档' : ''}` : '新建任务';
+    const heading = t ? `<span class="id">${C.taskCode(t)}</span>　<span ${A.theme(pid)}>${h(p.name)}</span>${t.archived || p.archived ? '　已归档' : ''}` : '新建任务';
     const checks = t?.checks || [];
     const body = `<div id="stale" class="notice row" hidden>此任务有新版本。${button('merge-draft','核对并合并','link')}
       ${button('draft-copy','下载草稿','link')}${button('reload-task','加载最新版本','link')}</div>
@@ -419,6 +433,7 @@
       <div class="edit-title">
         ${t ? '' : `<label>项目${select('project',editable.map(row => option(row.id,row.name,pid)).join(''))}</label>`}
         <label class="grow">任务标题${input('title',t?.title,'maxlength="160" required placeholder="要完成的工程任务"' + (t ? '' : ' autofocus'))}</label>
+        ${sessionField(pid,t ? t.session : defaults.session)}
       </div>
       </fieldset>
       <div class="subtabs">
@@ -430,7 +445,7 @@
       <fieldset data-pane="details"${check(locked,'disabled')}>
         <div id="task-progress" aria-live="polite">${A.taskProgress(stored)}</div>
         <div class="form-grid task-meta">
-          <label>状态${select('status',options(C.STATUS,status))}</label>
+          <label>阶段${select('status',options(C.STATUS,status))}</label>
           <label>优先级${select('priority',optList(C.PRIORITY,t?.priority || 'P2'))}</label>
           <label>责任方${select('role',options(C.ROLE,role))}</label>
           <label>负责人${input('owner',t?.owner,'maxlength="60" placeholder="可选" list="people" autocomplete="off"' + check(role === 'none','disabled'))}</label>
@@ -458,7 +473,7 @@
         <div class="history">${A.events(events,true)}</div></div>` : ''}`;
     let footer;
     if (run) footer = `<span data-run="${t.id}" role="status" title="${h(run.cwd)}">${h(A.runLabel(run))}</span>` +
-      button('stop-run',run.mode === 'acceptance' ? '停止验收' : '停止执行','danger',check(run.stopping || run.finishing,'disabled'));
+      button('stop-run',stopLabel(run),'danger',check(run.stopping || run.finishing,'disabled'));
     else if (A.offline && p.taskHead) footer = '<span class="subtle">工程任务 · 离线只读</span>' + gap + cancel;
     else if (locked) footer = p.archived ? '<span class="subtle">请先在项目管理中恢复项目</span>' :
       button('delete-task','删除','link danger') + gap + button('archive-task','恢复任务','primary');
@@ -493,6 +508,8 @@
     };
     if (!t) field('project').onchange = () => {
       A.editor.pid = Number(val('project'));
+      field('session').value = '';
+      $('#session-data').innerHTML = sessionOptions(A.editor.pid);
       refreshOwners();
       refreshAI();
       A.editor.branches = [repo(A.editor.pid)?.head].filter(Boolean);
@@ -588,13 +605,13 @@
     const revision = h(plan.branch) + (same ? '（基线）' : '') + ' · ' + h(plan.hash.slice(0,10));
     return { revision, base:same ? '' : h(base || '') };
   }
-  function runPlan(plan) {
+  function runPlan(plan, shared = false) {
     const acceptance = plan.mode === 'acceptance';
     const {revision, base} = planRevision(plan);
     return `<dl class="props run-plan">
-        <dt>${acceptance ? '验收主机' : '执行工具'}</dt><dd>${acceptance ? '' : h(plan.agent) + ' · '}${h(A.hostLabel(plan.host,plan.machine))}</dd>
-        ${plan.model ? `<dt class="plan-default">模型</dt><dd class="plan-default">${h(plan.model)}</dd>` : ''}
-        ${plan.effort ? `<dt class="plan-default">思考等级</dt><dd class="plan-default">${h(effortLabel(plan.effort))}</dd>` : ''}
+        <dt>${acceptance ? '验收主机' : shared ? '执行主机' : '执行工具'}</dt><dd>${acceptance || shared ? '' : h(plan.agent) + ' · '}${h(A.hostLabel(plan.host,plan.machine))}</dd>
+        ${!shared && plan.model ? `<dt class="plan-default">模型</dt><dd class="plan-default">${h(plan.model)}</dd>` : ''}
+        ${!shared && plan.effort ? `<dt class="plan-default">思考等级</dt><dd class="plan-default">${h(effortLabel(plan.effort))}</dd>` : ''}
         <dt>工程</dt><dd>${h(plan.project)}</dd>
         <dt>开发分支</dt><dd class="mono">${revision}</dd>
         ${base ? `<dt>比较基线</dt><dd class="mono">${base}</dd>` : ''}
@@ -612,9 +629,90 @@
     try {
       plan = await A.request('run/plan',{id:t.id,version:t.version,projectVersion:project(t.projectId).version},125000);
     } finally { label.textContent = ''; }
-    const confirmed = await A.ask('开始执行 ' + C.code(t.id), t.title, '确认执行',runPlan(plan),true);
+    const confirmed = await A.ask('开始执行 ' + C.taskCode(t), t.title, '确认执行',runPlan(plan),true);
     if (confirmed) return startPlan(t,plan,confirmed);
   }
+  const pendingSessions = new Map();
+  A.executeSession = async tasks => {
+    C.ensure(!A.offline && A.info.taskSessions,'请启动最新版看板服务并刷新页面后再执行会话');
+    const first = tasks[0];
+    C.ensure(first?.session && tasks.every(t => t.projectId === first.projectId && t.session === first.session),
+      '请选择同一工程的同一会话');
+    const p = project(first.projectId);
+    const items = tasks.map(({id,version}) => ({id,version}));
+    const rows = tasks.map(t => `<div class="batch-review-item split" data-session-task="${t.id}">
+      <div><span class="id">${C.taskCode(t)}</span> <strong>${h(t.title)}</strong></div>
+      <div class="subtle small">${C.STATUS[t.status]} · 当前负责人　${h(C.owner(t))}</div>
+    </div>`).join('');
+    const answer = A.ask('执行会话 · ' + tasks.length + ' 项任务',first.session,'确认执行整组',
+      `<p>将以下任务交给同一个 AI，在同一工作树、同一次对话中执行。AI 会逐项提交验收或说明阻塞原因，不会提交或推送代码。</p>
+      <label>执行工具<select id="session-agent" name="agent" disabled>${A.selectFace}<option>正在识别…</option></select></label>
+      ${aiFields('session-')}
+      <div id="session-plan" aria-live="polite"></div>${rows}`,true);
+    const tool = $('#session-agent',prompt);
+    const model = $('#field-session-model',prompt);
+    const effort = $('#field-session-effort',prompt);
+    const info = $('#session-plan',prompt);
+    const start = $('button[type=submit]',prompt);
+    start.disabled = true;
+    let plan, generation = 0;
+    async function prepare() {
+      const version = ++generation;
+      const agent = tool.value;
+      const current = () => tool.isConnected && version === generation && tool.value === agent;
+      const body = {items,projectVersion:p.version,agent,model:model.value.trim(),effort:effort.value};
+      plan = null;
+      start.disabled = true;
+      info.innerHTML = '<p class="subtle">正在核对工作树…</p>';
+      // A late response from a previous dialog can invalidate this session's plan key.
+      const key = JSON.stringify([p.id,first.session]);
+      while (pendingSessions.has(key)) await pendingSessions.get(key).catch(() => {});
+      if (!current()) return;
+      const request = A.request('run/session-plan',body,250000);
+      pendingSessions.set(key,request);
+      try {
+        const next = await request;
+        if (!current()) return;
+        C.ensure(next.key && next.agent === agent,'请重新核对执行工具和工作树');
+        info.innerHTML = runPlan(next,true);
+        plan = next;
+        start.disabled = false;
+      } catch (error) {
+        if (current()) info.innerHTML = `<p class="danger split">${h(error.message)}</p>`;
+      } finally { pendingSessions.delete(key); }
+    }
+    installedTools([p.id]).then(detected => {
+      if (!tool.isConnected) return;
+      const available = C.AI_TOOLS.filter(agent => !detected || detected.includes(agent));
+      if (!available.length) {
+        tool.innerHTML = A.selectFace + '<option>未识别到可用的 AI 工具</option>';
+        return;
+      }
+      const preferred = first.role === 'ai' && C.agentName(first.owner);
+      const shared = available.includes(preferred) && tasks.every(t => t.role === 'ai' && C.agentName(t.owner) === preferred);
+      tool.innerHTML = A.selectFace + optList(available,shared ? preferred : 'Codex');
+      tool.disabled = false;
+      const common = key => shared && tasks.every(t => t[key] === first[key]) ? first[key] || '' : '';
+      model.value = common('model');
+      bindAI(prompt,tool,null,() => [p.id],{effort:common('effort')});
+      tool.onchange = prepare;
+      prepare();
+    });
+    const confirmed = await answer;
+    if (!confirmed) return;
+    C.ensure(plan && plan.agent === confirmed.agent,'请重新核对执行工具和工作树');
+    const selected = confirmed['session-model'].trim();
+    C.ensure(!selected || C.validModel(selected),'模型请填写有效的模型 ID');
+    const response = await A.request('run/session-start',{key:plan.key,allowDirty:!!confirmed.allowDirty,
+      model:selected,effort:confirmed['session-effort'] || ''},250000);
+    if (response.state.revision >= A.state.revision) {
+      A.state = response.state;
+      A.runs = response.runs;
+    }
+    A.selection = null;
+    A.render();
+    A.toast('已启动会话，共 ' + tasks.length + ' 项任务');
+  };
   function reviewCandidate(t) {
     const p = project(t.projectId);
     const skip = t.archived || p?.archived ? '已归档' : A.runs[t.id] ? '正在执行' :
@@ -637,7 +735,7 @@
     const shared = contexts.length > 1 && contexts.every(value => value === contexts[0]);
     const detail = ({ t, p, plan, skip },index) => {
       return `<div class="batch-review-item split" data-review-task="${t.id}" data-review-state="${plan ? 'ready' : 'skipped'}">
-        <div><span class="id">${C.code(t.id)}</span> <strong>${h(t.title)}</strong></div>
+        <div><span class="id">${C.taskCode(t)}</span> <strong>${h(t.title)}</strong></div>
         ${plan ? (shared ? '' : contexts[index]) : `<div class="subtle">${h(p?.name)} · ${h(skip)}</div>`}
       </div>`;
     };
@@ -667,20 +765,22 @@
   async function beginAcceptance(t) {
     return confirmAcceptance([t],false);
   }
-  async function confirmAcceptance(tasks,batch) {
+  A.reviewSession = tasks => confirmAcceptance(tasks,true,tasks[0]?.session);
+  async function confirmAcceptance(tasks,batch,session) {
     const entries = tasks.map(reviewCandidate);
     const eligible = entries.filter(row => !row.skip);
     C.ensure(eligible.length <= 100,'每批最多验收 100 项任务，请减少选择后重试');
     const ids = [...new Set(eligible.map(({t})=>t.projectId))];
     const owners = new Set(eligible.map(({t})=>t.role === 'ai' && C.agentName(t.owner)));
     const preferred = owners.size === 1 && [...owners][0] || 'Codex';
-    const title = batch ? '批量 AI 验收' : 'AI 验收 ' + C.code(tasks[0].id);
+    const title = batch ? '批量 AI 验收' : 'AI 验收 ' + C.taskCode(tasks[0]);
     const limits = batch && eligible.length > 1 && A.info.reviewConcurrency;
     const reviewer = `<label>验收工具<select id="review-agent" name="agent" disabled>${A.selectFace}<option>正在识别…</option></select></label>`;
     const controls = limits ? `<div class="form-grid review-controls">${reviewer}
       <label>并行上限<select id="review-concurrency" name="concurrency" disabled>${A.selectFace}<option>核对中…</option></select></label>
       </div>` : reviewer;
-    const answer = A.ask(title,batch ? '' : tasks[0].title,'开始验收',
+    const summary = session ? '会话 · ' + session : batch ? '' : tasks[0].title;
+    const answer = A.ask(title,summary,'开始验收',
       `${controls}
       <label id="review-settings" class="inline-check" hidden><input type="checkbox" name="custom">本次验收指定模型和思考等级</label>
       <div id="review-options" hidden>${aiFields('review-')}</div>
@@ -780,14 +880,22 @@
     A.render();
     A.openTask(t.id);
   }
-  async function stopRun() {
-    const editor = A.editor;
-    const review = A.runs[editor.id]?.mode === 'acceptance';
-    const action = review ? '停止验收' : '停止执行';
-    if (!await A.ask(action + ' ' + C.code(editor.id) + '？',review ? '任务将保留在待验收。' : '保留工作树中已有的改动。',action,'',true)) return;
-    const response = await A.request('run/stop',{id:editor.id,runId:editor.runId});
+  function stopLabel(run) {
+    return run?.sessionRunId ? '停止整组' : run?.mode === 'acceptance' ? '停止验收' : '停止执行';
+  }
+  A.stopSession = (id,run) => stopRun(id,run.id);
+  async function stopRun(id,runId) {
+    const run = A.runs[id];
+    C.ensure(run && run.id === runId,'本次执行已结束，请刷新');
+    const review = run.mode === 'acceptance';
+    const action = stopLabel(run);
+    const title = run.sessionRunId ? '停止整组执行？' : action + ' ' + C.taskCode(task(id)) + '？';
+    const warning = run.sessionRunId ? `将停止同一对话中的全部 ${run.sessionSize} 项任务，保留工作树中已有的改动。` :
+      review ? '任务将保留在待验收。' : '保留工作树中已有的改动。';
+    if (!await A.ask(title,warning,action,'',true)) return;
+    const response = await A.request('run/stop',{id,runId});
     A.runs = response.runs;
-    if (review) A.refreshView();
+    if (run.sessionRunId || review || A.markFilter()) A.refreshView();
     A.markStale();
   }
   A.stopBatchReview = async batchId => {
@@ -798,11 +906,13 @@
   };
   function collect() {
     addRef();
+    const session = val('session');
     const checks = $$('.check-row',panel).map(row => ({
       text: $('input[type=text]',row).value.trim(), done: $('input[type=checkbox]', row).checked
     })).filter(c => c.text);
     return {
       title: val('title'), priority: val('priority'), status: val('status'), role: val('role'),
+      ...(session || A.editor.original?.session !== undefined ? {session} : {}),
       owner: val('role') === 'none' ? '' : val('owner'), due: val('due'), description: val('description'),
       model: field('model').disabled ? '' : val('model'), effort: field('effort').disabled ? '' : val('effort'),
       blocked: val('blocked'), branches: A.editor.branches, checks, result: val('result'),
@@ -822,7 +932,7 @@
     const p = project(t.projectId);
     const mode = p.taskHead ? 'project' : p.host || A.offline ? 'remote' : 'local';
     const raw = brief(t,mode);
-    const result = await A.ask('交接任务 ' + C.code(t.id),'','复制交接',
+    const result = await A.ask('交接任务 ' + C.taskCode(t),'','复制交接',
       `<div class="inline"><label class="grow">交接方式<select name="mode" id="brief-mode">${A.selectFace}
         ${p.taskHead ? option('project','工程内更新任务',mode) : ''}
         ${option('remote','返回 JSON，人工确认回填',mode)}
@@ -847,6 +957,7 @@
     if (op === 'handoff' && !dirty) return handoff(old);
     if (!field('title').reportValidity()) return;
     const data = collect();
+    if (data.session || old?.session) requireSessionSupport();
     const diff = hasChange(data,old);
     let note = val('note');
     let type = old ? 'task.edit' : 'task.add';
@@ -937,7 +1048,7 @@
       if (A.pid) A.pid = updated.projectId;
       A.render();
     }
-    A.toast(C.code(updated.id) + ' ' + (old ? '已保存' : '已创建'));
+    A.toast(A.taskLabel(updated) + ' ' + (old ? '已保存' : '已创建'));
   }
 
   function changeValue(key, fields) {
@@ -968,7 +1079,7 @@
           </dl><label><select name="${c.key}" aria-label="${h(c.label)}保留版本" required>${A.selectFace}
             <option value="">选择要保留的版本</option><option value="current">使用最新值</option>
             <option value="local">保留我的草稿</option></select></label></div>`).join('')}`;
-    const answer = await A.ask('核对修改 ' + C.code(original.id),'合并后可以继续编辑，保存时才会写入看板。','合并到草稿',body);
+    const answer = await A.ask('核对修改 ' + C.taskCode(original),'合并后可以继续编辑，保存时才会写入看板。','合并到草稿',body);
     if (!answer) return;
     C.ensure(task(original.id)?.version === latest.version,'核对期间任务又有更新，请重新核对',409);
     for (const conflict of conflicts) Object.assign(merged,conflict[answer[conflict.key]]);
@@ -983,22 +1094,22 @@
       `<label>JSON<textarea rows="12" name="json" class="mono" placeholder="${h(JSON.stringify(T.replyTemplate(t),null,2))}" required autofocus></textarea></label>`);
     if (!reply) return;
     const data = T.parseReply(t,reply.json);
-    const summary = `<dl class="props"><dt>状态</dt><dd>${C.STATUS[data.status]}</dd>
+    const summary = `<dl class="props"><dt>阶段</dt><dd>${C.STATUS[data.status]}</dd>
       <dt>交付</dt><dd class="note">${h(data.result)}</dd>
       <dt>验收项</dt><dd>${data.checks.filter(c=>c.done).length} / ${data.checks.length}</dd>
       <dt>提交</dt><dd class="mono">${h(data.commits.join(' ') || '—')}</dd>
       <dt>产物</dt><dd class="note">${h(data.artifacts || '—')}</dd>
       <dt>阻塞</dt><dd class="note">${h(data.blocked || '无')}</dd></dl>`;
-    if (!await A.ask('确认回填 ' + C.code(t.id), '', '确认写入',summary)) return;
+    if (!await A.ask('确认回填 ' + C.taskCode(t), '', '确认写入',summary)) return;
     await A.save({ type: data.blocked ? 'task.edit' : 'task.submit', id: t.id, version: t.version,
       data, actor: '人工 · AI 回填', note: data.result });
     close();
     A.render();
-    A.toast('已回填 ' + C.code(t.id));
+    A.toast('已回填 ' + A.taskLabel(t));
   }
   async function archiveTask() {
     const t = A.editor.original;
-    if (!await A.ask((t.archived ? '恢复' : '归档') + '任务 ' + C.code(t.id) + '？',
+    if (!await A.ask((t.archived ? '恢复' : '归档') + '任务 ' + C.taskCode(t) + '？',
       dirty ? '当前未保存的编辑将丢失。' : t.title, t.archived ? '恢复' : '归档', '', true)) return;
     await A.save({ type: 'task.archive', version: t.version, id: t.id });
     close();
@@ -1014,7 +1125,7 @@
   }
   async function deleteTask() {
     const t = A.editor.original;
-    if (!await confirmDelete('永久删除任务 ' + C.code(t.id) + '？', t.title, project(t.projectId).taskHead)) return;
+    if (!await confirmDelete('永久删除任务 ' + C.taskCode(t) + '？', t.title, project(t.projectId).taskHead)) return;
     await A.save({ type: 'task.delete', id: t.id, version: t.version });
     close();
     panel.replaceChildren();
@@ -1024,8 +1135,9 @@
 
   function batchFields(tasks) {
     const keep = option('', '不修改');
+    const pid = tasks.every(t => t.projectId === tasks[0].projectId) ? tasks[0].projectId : null;
     const fields = `<div class="form-grid two batch-fields">
-      <label>状态${select('batch-status', keep + options(C.STATUS))}</label>
+      <label>阶段${select('batch-status', keep + options(C.STATUS))}</label>
       <label>优先级${select('batch-priority', keep + optList(C.PRIORITY))}</label>
       <label>责任方${select('batch-role', keep + options(C.ROLE))}</label>
       <label>负责人${input('batch-owner', '', 'maxlength="60" placeholder="可选" list="batch-people" autocomplete="off" disabled')}</label>
@@ -1033,8 +1145,10 @@
       ${aiFields('batch-')}
       <label>截止日${input('batch-due', '', 'type="date"')}</label>
       <label class="inline-check check"><input type="checkbox" name="clear-due">清除截止日</label>
+      ${sessionField(pid,'',true)}
+      <label class="inline-check check"><input type="checkbox" name="clear-session">移出会话</label>
     </div>`;
-    const reply = A.ask('批量修改 ' + tasks.length + ' 项任务', '', '应用修改', fields);
+    const reply = A.ask('批量修改 ' + tasks.length + ' 项任务', pid ? '' : '同名会话按项目分别分组。', '应用修改', fields);
     const form = $('#confirm-form');
     const value = name => form.elements.namedItem(name);
     bindOwner(value('batch-role'), value('batch-owner'), $('#batch-people'), () => tasks.map(t => t.projectId));
@@ -1043,8 +1157,10 @@
       const role = value('batch-role').value;
       value('batch-owner').placeholder = !role ? '不修改' : role === 'none' ? '清除负责人' : '留空则清除姓名';
       value('batch-due').disabled = value('clear-due').checked;
+      value('batch-session').disabled = value('clear-session').checked;
       $('button[type=submit]', form).disabled = !role && !value('batch-status').value &&
-        !value('batch-priority').value && !value('batch-due').value && !value('clear-due').checked;
+        !value('batch-priority').value && !value('batch-due').value && !value('clear-due').checked &&
+        !value('batch-session').value.trim() && !value('clear-session').checked;
     };
     form.oninput = update;
     update();
@@ -1074,11 +1190,16 @@
         data.effort = answer['batch-effort'] || '';
       }
       if (answer['clear-due']) data.due = '';
+      const session = answer['batch-session']?.trim();
+      if (session || answer['clear-session']) {
+        requireSessionSupport();
+        data.session = answer['clear-session'] ? '' : session;
+      }
       const pending = tasks.filter(t => t.status !== 'done' && t.checks.some(c => !c.done)).length;
       if (data.status === 'done' && pending && !await A.ask('验收项尚未全部勾选',
         pending + ' 项任务仍有未勾选的验收项，仍要标为已完成？', '标为完成', '', true)) return;
     } else {
-      const list = tasks.slice(0, 5).map(t => C.code(t.id) + '  ' + t.title).join('\n') + (count > 5 ? '\n…' : '');
+      const list = tasks.slice(0, 5).map(t => A.taskLabel(t) + '  ' + t.title).join('\n') + (count > 5 ? '\n…' : '');
       const title = label + '所选 ' + count + ' 项任务？';
       const confirmed = op === 'delete' ? await confirmDelete('永久' + title, list, tasks.some(t => project(t.projectId).taskHead))
         : await A.ask(title, list, label, '', true);
@@ -1140,12 +1261,12 @@
     A.toast('已' + label + ' ' + count + unit);
     if (projects) A.refreshGit(true);
   }
-  function colorField(name, title) {
-    return `<div class="color-field" id="${name}-field">
-      <div class="field-label"><label for="field-${name}">主题色</label>${gap}
+  function colorField() {
+    return `<div class="color-field" id="color-field">
+      <div class="field-label"><label for="field-color">主题色</label>${gap}
         <button type="button" class="link small" hidden>恢复自动</button></div>
       <label class="color-picker">
-        ${input(name,'#000000',`type="color" aria-label="${title}主题色"`)}
+        ${input('color','#000000','type="color" aria-label="项目主题色"')}
         <span></span>
       </label>
     </div>`;
@@ -1160,8 +1281,8 @@
     ctx.fillRect(0,0,1,1);
     return '#' + Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3),v => v.toString(16).padStart(2,'0')).join('');
   }
-  function bindColor(name, automatic, changed) {
-    const picker = field(name);
+  function bindColor(p) {
+    const picker = field('color');
     const label = picker.nextElementSibling;
     const reset = $('button',picker.closest('.color-field'));
     let selected;
@@ -1172,33 +1293,27 @@
         picker.value = color;
         label.textContent = color.toUpperCase();
       } else {
-        label.innerHTML = `<span ${automatic()}>自动</span>`;
-        A.paintThemes(label);
+        label.innerHTML = `<span ${A.defaultTheme(p?.id || A.state.nextProject)}>自动</span>`;
         picker.value = pickerHex(label.firstElementChild);
       }
     }
-    picker.oninput = () => { set(picker.value); changed?.(); };
+    picker.oninput = () => set(picker.value);
     reset.onclick = () => {
       set('');
       dirty = true;
-      changed?.();
       picker.focus();
     };
-    return {set, get value() { return selected; }};
+    set(p?.color);
+    return { get value() { return selected; }};
   }
 
   function overrideFields() {
     return `<section id="project-override" hidden>
       <div id="scope-empty" class="empty" hidden></div>
       <div id="scope-controls">
-        <div class="color-row">
-          <div>
-            <div class="field-label"><label for="field-scope-target" id="scope-label"></label>${gap}
-              <button type="button" class="link small" id="scope-reset" hidden>恢复继承</button></div>
-            ${select('scope-target','','class="mono" data-skip="true"')}
-          </div>
-          ${colorField('scope-color','分支')}
-        </div>
+        <div class="field-label"><label for="field-scope-target" id="scope-label"></label>${gap}
+          <button type="button" class="link small" id="scope-reset" hidden>恢复继承</button></div>
+        ${select('scope-target','','class="mono" data-skip="true"')}
         <div id="scope-context" class="mono subtle split"></div>
         <div class="form-grid two">
           <label>比较基线${select('scope-base','','class="mono"')}</label>
@@ -1212,11 +1327,11 @@
   }
 
   // Keep edits for every target in this dialog until the single project save.
-  function bindProjectSettings(p, overrides, projectColor) {
+  function bindProjectSettings(p, overrides) {
     const picker = field('scope-target');
     const picked = {};
     let scope, target, branch, worktree;
-    const branchColor = bindColor('scope-color', () => A.theme(p.id,branch,{color:projectColor.value}), saveDraft);
+    const configured = row => row?.base || row?.guide || row?.verify;
     const key = value => scope === 'worktree' ? C.treeKey(value) : value;
     const find = value => overrides.find(row => row.scope === scope && key(row.target) === key(value));
     const defaults = () => ({ base:val('base'), guide:val('guide'), verify:val('verify'), overrides });
@@ -1227,8 +1342,7 @@
       const expanded = $('details',box)?.open;
       box.innerHTML = settingsPreview(C.settingsFor(defaults(),branch,repo(p.id),worktree));
       if (expanded) $('details',box).open = true;
-      const row = find(target);
-      $('#scope-reset').hidden = !(row?.base || row?.guide || row?.verify);
+      $('#scope-reset').hidden = !configured(find(target));
     }
     function showTarget() {
       target = picked[scope] = picker.value;
@@ -1238,7 +1352,6 @@
       branch = byBranch ? target : tree?.branch;
       worktree = byBranch ? '' : target;
       const row = find(target);
-      if (byBranch) branchColor.set(row?.color);
       const parent = C.settingsFor(defaults(),byBranch ? '' : branch,repo(p.id),'');
       const bases = [...new Set([...names().filter(b => b.hash).map(b => b.name),row?.base].filter(Boolean))];
       field('scope-base').innerHTML = A.selectFace + option('','继承 · ' + (parent.base || '自动'),row?.base || '') + optList(bases,row?.base);
@@ -1250,7 +1363,7 @@
       preview();
     }
     function label(value) {
-      return value + (find(value) ? '　· 已配置' : '');
+      return value + (configured(find(value)) ? '　· 已配置' : '');
     }
     function switchScope(next) {
       scope = next;
@@ -1260,8 +1373,7 @@
       $('.dialog-body',panel).scrollTop = 0;
       if (scope === 'project') return;
       const byBranch = scope === 'branch';
-      $('#scope-color-field').hidden = !byBranch;
-      const saved = overrides.filter(row => row.scope === scope).map(row => row.target);
+      const saved = overrides.filter(row => row.scope === scope && configured(row)).map(row => row.target);
       const choices = byBranch ? A.branchNames(p.id).filter(name => name !== 'board/tasks' && !A.branch(p.id,name)?.remote)
         : trees().map(t => t.path);
       const targets = new Map([...saved,...choices].map(value => [key(value),value]));
@@ -1277,8 +1389,8 @@
     function saveDraft() {
       const old = find(target);
       const row = {scope, target, base:val('scope-base'), mode:val('scope-mode'), guide:val('scope-guide'), verify:val('scope-verify')};
-      if (scope === 'branch') row.color = branchColor.value;
-      if (row.color || row.base || row.guide || row.verify) {
+      // Retain legacy swatches when editing a branch, even after clearing its settings.
+      if (old?.color || configured(row)) {
         if (old) Object.assign(old,row);
         else overrides.push(row);
       } else if (old) overrides.splice(overrides.indexOf(old),1);
@@ -1319,7 +1431,7 @@
         <div class="color-row">
           <label>比较基线${input('base',p?.base,'class="mono" list="project-refs" placeholder="自动选择 main、master 或当前分支"')}
             <datalist id="project-refs">${optList(A.branchNames(pid))}</datalist></label>
-          ${colorField('color','项目')}
+          ${colorField()}
         </div>
         <label>项目协作约定${area('guide',p?.guide,3,'maxlength="5000" placeholder="工程入口、环境要求和开发规范"')}</label>
         <label>验证命令${area('verify',p?.verify,2,'class="mono" maxlength="2000" placeholder="可选，每行一条"')}</label>
@@ -1337,9 +1449,8 @@
         A.refreshGit(true);
         A.toast('项目已保存');
       } });
-    const projectColor = bindColor('color', () => A.theme(p?.id || A.state.nextProject, '', {}));
-    projectColor.set(p?.color);
-    if (p) bindProjectSettings(p,overrides,projectColor);
+    const projectColor = bindColor(p);
+    if (p) bindProjectSettings(p,overrides);
     function updatePath() {
       const remote = !!val('host');
       field('path').required = remote;
@@ -1522,7 +1633,7 @@
   function projectTasks(p, activeOnly = false) {
     return A.state.tasks.filter(t => t.projectId === p.id && !t.archived && (!activeOnly || t.status !== 'done'));
   }
-  function taskOption(t,selected) { return option(t.id,C.code(t.id) + '  ' + t.title, selected); }
+  function taskOption(t,selected) { return option(t.id,C.taskCode(t) + '  ' + t.title, selected); }
   A.openTrees = (pid, branch) => {
     const p = project(pid);
     const r = repo(pid);
@@ -1634,13 +1745,17 @@
     const r = repo(pid);
     const token = open({ type: 'wide', title: h(p.name) + '　分支比较', watch: false,
       body: compareForm(r,name),
-      footer: button('compare-tasks','查看分支任务','link') + gap + button('compare-add','新建任务','primary') });
+      footer: gap + button('compare-tasks','查看分支任务','primary') });
     A.compareAction = async (op, sha) => {
       const target = val('target');
-      if (op === 'compare-add') { close(); A.openTask(0,{ p: pid, branch: target }); return; }
       if (op === 'compare-tasks') { close(); A.branchTasks(pid,target); return; }
       const tasks = projectTasks(p).sort((a,b) => Number(b.branches.includes(target))-Number(a.branches.includes(target)));
-      if (!tasks.length) { close(); A.openTask(0,{ p: pid, branch: target }); field('commits').value = sha.slice(0,12); dirty = true; return; }
+      if (!tasks.length) {
+        close();
+        A.branchTasks(pid,target);
+        A.toast('项目暂无任务，请先点击“新建任务”');
+        return;
+      }
       const choice = await A.ask('关联提交 ' + sha.slice(0,8), '', '关联',
         `<label>任务${select('match',tasks.map(t=>taskOption(t)).join(''))}</label>`);
       if (!choice) return;
@@ -1650,7 +1765,7 @@
       await A.save({ type: 'task.edit', id: t.id, version:t.version, data:{ commits, branches }, note: '关联 ' + target + ' 的提交 ' + sha.slice(0,12) });
       close();
       A.render();
-      A.toast('已关联到 ' + C.code(t.id));
+      A.toast('已关联到 ' + A.taskLabel(t));
     };
     await wireCompare(pid,token,false);
   };
@@ -1716,7 +1831,7 @@
           data:{ branches:[...new Set([name,...t.branches])] }, note:'计划分支 ' + name + '，待服务器创建' });
         dirty = false;
         A.render();
-        $('[data-copied]',panel).textContent = '已关联 ' + C.code(t.id);
+        $('[data-copied]',panel).textContent = '已关联 ' + A.taskLabel(t);
       };
     }
   };
@@ -1726,7 +1841,7 @@
     switch (op) {
       case 'close': return A.tryClose();
       case 'start-run': case 'ai-review': return saveTask(op);
-      case 'stop-run': return stopRun();
+      case 'stop-run': return stopRun(A.editor.id,A.editor.runId);
       case 'task-tab': return switchTab(d.tab);
       case 'new-check': switchTab('delivery'); $('#checks input[type=text]').focus(); break;
       case 'add-ref': addRef(); field('branch').focus(); break;
@@ -1775,7 +1890,7 @@
         dirty = true;
         break;
       }
-      case 'compare-add': case 'compare-tasks': case 'bind-commit': return A.compareAction(op,d.sha);
+      case 'compare-tasks': case 'bind-commit': return A.compareAction(op,d.sha);
       case 'plan-branch': return A.planBranch();
     }
   };
