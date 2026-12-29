@@ -8,14 +8,24 @@ import { createRequire } from 'node:module';
 import { createApp, listen } from '../lib/server.mjs';
 import { ROOT, Store } from '../lib/store.mjs';
 import { linkProject } from '../lib/task-sync.mjs';
-import { scratch, extendHistory } from './fixture.mjs';
+import { scratch, testAgent, extendHistory } from './fixture.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright-core');
 const launch = process.env.BROWSER_PATH ? { executablePath: process.env.BROWSER_PATH } :
   { channel: process.env.BROWSER_CHANNEL || (process.platform === 'win32' ? 'msedge' : 'chrome') };
 const options = { ...launch, headless: true, ignoreDefaultArgs: ['--hide-scrollbars'], args: ['--disable-background-networking'] };
 
-async function setup(t) {
+async function sampleCatalog(connection,{agent}) {
+  if (agent === 'Pi') return [{id:'deepseek/deepseek-flash',efforts:['off','low','high','max']},
+    {id:'deepseek/deepseek-v4-pro',efforts:['off','high','max']}];
+  if (agent === 'Claude') return [{id:'opus',efforts:['high','max']}];
+  if (agent === 'Antigravity') return ['gemini-4-carbon-low','gemini-4-carbon-high','gemini-4-neon-xhigh']
+    .map(id => ({id,efforts:[]}));
+  return [{id:'gpt-6.3-astra',efforts:['high','persistent'],isDefault:true},
+    {id:'gpt-6.2-sol',efforts:['medium','high']},{id:'custom/model',efforts:['medium']}];
+}
+
+async function setup(t, agentOptions, catalogOptions = {discover:sampleCatalog}) {
   const { parent, path, git } = await scratch(t);
   await writeFile(join(path,'file.txt'),'base\n');
   git('add','.');
@@ -25,7 +35,9 @@ async function setup(t) {
   git('commit','-qam','RTL update');
   git('switch','-q','main');
   const store = new Store(join(parent,'data'));
-  const server = createApp(store);
+  const server = createApp(store, {agentOptions,catalogOptions:{
+    detect:async()=>['Codex','Claude','Antigravity'], ...catalogOptions
+  }});
   const url = await listen(server,0);
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const browser = await chromium.launch(options);
@@ -218,6 +230,320 @@ test('提交搜索区分未加载和查无结果，手动选择与前后匹配�
   assert.deepEqual(errors,[]);
 });
 
+test('项目设置逐级继承和恢复，工作树配置用于交接、分支比较与执行确认', { timeout: 55000 }, async t=>{
+  const { page,errors,loc,click,fill,select,act,button,submit,closed,synced,store,parent,path,git,tab } = await setup(t,testAgent());
+  git('branch','release');
+  git('worktree','add','-q',join(parent,'第二个工作树'),'feat/rtl');
+  await store.update({type:'project.add',data:{name:'开发工程',path,base:'main'}});
+  await store.update({type:'task.add',projectId:1,data:{title:'独立配置测试',role:'ai',owner:'Codex',branches:['feat/rtl','main']}});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const tree = await page.evaluate(()=>Board.branch(1,'feat/rtl').worktree);
+  const scope = name => click('[data-scope="'+name+'"]');
+  const preview = () => loc('#scope-preview').textContent();
+  await button('项目管理'); await act('edit-project');
+  await fill('guide','公共约定'); await fill('verify','npm test');
+  const top = (await loc('#panel .subtabs').boundingBox()).y;
+  await scope('branch');
+  await select('scope-target','feat/rtl');
+  assert.match(await preview(),/公共约定.*npm test/s);
+  await select('scope-base','feat/rtl'); await fill('scope-guide','分支环境'); await fill('scope-verify','make branch');
+  await select('scope-target','main');
+  assert.equal(await loc('#field-scope-guide').inputValue(),'');
+  await select('scope-target','feat/rtl');
+  assert.equal(await loc('#field-scope-guide').inputValue(),'分支环境');
+  await scope('worktree'); await select('scope-target',tree);
+  assert.equal(await loc('#field-scope-base').inputValue(),'');
+  assert.match(await preview(),/公共约定\n\n分支环境.*make branch/s);
+  await fill('scope-guide','独立环境'); await select('scope-mode','replace');
+  assert.doesNotMatch(await preview(),/公共约定|分支环境/);
+  await select('scope-mode','append'); await fill('scope-verify','make rtl'); await select('scope-base','release');
+  assert.equal((await loc('#panel .subtabs').boundingBox()).y,top);
+  await page.setViewportSize({width:375,height:660});
+  await click('#scope-preview summary');
+  assert.ok(await loc('#panel .dialog-body').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.match(await preview(),/公共约定\n\n分支环境\n\n独立环境.*make rtl/s);
+  await submit(); await closed(); await synced();
+  assert.equal((await store.read()).projects[0].overrides.length,2);
+  await page.setViewportSize({width:1366,height:800});
+  await button('任务看板'); await act('task');
+  await tab('git'); await loc('.compare-summary').waitFor();
+  assert.equal(await loc('#field-base').inputValue(),'release');
+  await select('target','main'); assert.equal(await loc('#field-base').inputValue(),'main');
+  await select('target','feat/rtl'); assert.equal(await loc('#field-base').inputValue(),'release');
+  await tab('details'); await act('handoff');
+  assert.match(await loc('#brief-text').inputValue(),/比较基线　release[\s\S]+公共约定\n\n分支环境\n\n独立环境[\s\S]+make rtl/);
+  await click('#no'); await act('start-run'); await loc('.run-plan').waitFor();
+  await click('#question .settings-preview summary');
+  assert.match(await loc('#question .settings-preview').textContent(),/工作树 · 基线 release[\s\S]*独立环境[\s\S]*make rtl/);
+  await click('#no'); await act('close'); await closed();
+  await button('项目管理'); await act('edit-project'); await scope('worktree');
+  assert.equal(await loc('#field-scope-target').inputValue(),tree);
+  await click('#scope-reset');
+  assert.doesNotMatch(await preview(),/独立环境|make rtl/);
+  assert.match(await preview(),/分支环境.*make branch/s);
+  await submit(); await closed(); await synced();
+  assert.deepEqual((await store.read()).projects[0].overrides.map(r=>r.scope),['branch']);
+  await act('edit-project'); await scope('branch'); await click('#scope-reset'); await submit(); await closed();
+  assert.deepEqual((await store.read()).projects[0].overrides,[]);
+  assert.deepEqual(errors,[]);
+});
+
+test('指派 AI 后确认执行，刷新进度并由人工验收', { timeout: 45000 }, async t=>{
+  const { page, errors, loc, click, select, act, confirm, closed, current, store, path } = await setup(t,testAgent('review',3500));
+  await store.update({type:'project.add',data:{name:'开发工程',path}});
+  await store.update({type:'task.add',projectId:1,data:{title:'测试执行',branches:['main']}});
+  await writeFile(join(path,'dirty.txt'),'保留');
+  await page.reload(); await loc('.task-card').waitFor();
+  await act('task'); await act('assign');
+  assert.equal(await loc('#field-assign-model').inputValue(),'');
+  assert.equal(await loc('#field-assign-effort').inputValue(),'');
+  await click('#field-assign-model');
+  await click('.suggestions:popover-open [data-value="gpt-6.2-sol"]');
+  await select('assign-effort','high');
+  await confirm();
+  await act('start-run'); await loc('.run-plan').waitFor();
+  assert.match(await loc('.run-plan').innerText(),/Codex.*本机/);
+  assert.match(await loc('.run-plan').innerText(),/gpt-6\.2-sol[\s\S]+high/);
+  assert.ok((await loc('.run-plan').innerText()).includes(path));
+  await confirm();
+  assert.equal((await current()).status,'todo');
+  await loc('#question [name=allowDirty]').check(); await confirm();
+  await loc('[data-do=stop-run]').waitFor();
+  assert.equal((await current()).status,'doing');
+  assert.equal(await loc('#field-title').isDisabled(),true);
+  await act('close'); await closed();
+  await page.reload(); await loc('.task-card').hover();
+  await loc('#task-preview [data-run]').waitFor();
+  await act('task');
+  await loc('#panel [data-run]').waitFor();
+  await loc('[data-do=approve]').waitFor({timeout:15000});
+  assert.equal((await current()).status,'review');
+  assert.equal(await loc('#field-model').inputValue(),'gpt-6.2-sol');
+  assert.equal(await loc('#field-effort').inputValue(),'high');
+  assert.match(await loc('#field-result').inputValue(),/npm test/);
+  await act('approve'); await confirm(); await closed();
+  assert.equal((await current()).status,'done');
+  assert.equal(await readFile(join(path,'dirty.txt'),'utf8'),'保留');
+  assert.deepEqual(errors,[]);
+});
+
+test('AI 验收单独确认，保留人工入口和原负责人，证据不足可转人工', {timeout:60000}, async t=>{
+  const { page, loc, click, act, confirm, closed, errors, store, path, synced } = await setup(t,testAgent('acceptance',850));
+  await store.update({type:'project.add',data:{name:'验收工程',path}});
+  const first = {title:'核对 file.txt 的内容为 base',role:'human',owner:'林禾',status:'review',
+    branches:['main'],result:'文件已提供',artifacts:'file.txt'};
+  await store.update({type:'task.add',projectId:1,data:first});
+  await store.update({type:'task.add',projectId:1,data:{...first,title:'核对报告',artifacts:'',owner:'Claude',role:'ai'}});
+  await store.update({type:'task.add',projectId:1,data:{...first,title:'再次核对 file.txt 的内容为 base'}});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await page.selectOption('#appearance','dark');
+  await click('.task-card[data-id="1"]');
+  const openReview = async () => {
+    for (const op of ['ai-review','approve','return']) assert.ok(await loc('[data-do='+op+']').isVisible(),op);
+    await act('ai-review');
+    await loc('#review-plan .run-plan').waitFor();
+  };
+  await openReview();
+  assert.equal(await loc('#review-agent').inputValue(),'Codex');
+  await page.keyboard.press('Escape');
+  await loc('#question').waitFor({state:'hidden'});
+  assert.equal((await store.read()).tasks[0].status,'review');
+  await page.setViewportSize({width:320,height:780});
+  await openReview();
+  await page.selectOption('#review-agent','Claude');
+  await loc('#review-plan .run-plan').waitFor();
+  assert.ok(await loc('#question').evaluate(el=>el.scrollWidth <= el.clientWidth+1));
+  await confirm();
+  await loc('[data-do=stop-run]').waitFor();
+  assert.equal(await loc('[data-do=stop-run]').innerText(),'停止验收');
+  await loc('.acceptance-result').waitFor({timeout:15000});
+  assert.match(await loc('.acceptance-result').innerText(),/验收通过[\s\S]*Claude[\s\S]*file.txt/);
+  const reviewed = (await store.read()).tasks[0];
+  assert.equal(reviewed.status,'done');
+  assert.equal(reviewed.owner,first.owner);
+  assert.equal(reviewed.result,first.result);
+  await act('close'); await closed();
+  await page.setViewportSize({width:1366,height:800});
+  await click('.task-card[data-id="2"]');
+  await openReview();
+  assert.equal(await loc('#review-agent').inputValue(),'Claude');
+  await confirm();
+  await loc('.acceptance-result').waitFor({timeout:15000});
+  assert.match(await loc('.acceptance-result').innerText(),/待确认[\s\S]*缺少可核对的报告/);
+  assert.equal((await store.read()).tasks[1].status,'review');
+  await act('approve'); await confirm(); await closed();
+  assert.equal((await store.read()).tasks[1].status,'done');
+  await writeFile(join(path,'file.txt'),'different\n');
+  await click('.task-card[data-id="3"]');
+  await openReview();
+  const dirty = loc('#question [name=allowDirty]');
+  assert.ok(await dirty.evaluate(el => el.required && !el.checked));
+  await dirty.check();
+  await confirm();
+  await loc('.acceptance-result').waitFor({timeout:15000});
+  assert.match(await loc('.acceptance-result').innerText(),/验收退回[\s\S]*Codex[\s\S]*内容与要求不符/);
+  assert.equal((await store.read()).tasks[2].status,'doing');
+  assert.equal(await loc('[data-do=ai-review]').count(),0);
+  assert.deepEqual(errors,[]);
+});
+
+test('批量 AI 验收预览跳过原因，支持整批停止、刷新后继续和独立结论', {timeout:75000}, async t=>{
+  const { page, loc, click, act, confirm, errors, store, path, synced } = await setup(t,testAgent('acceptance',1800));
+  await store.update({type:'project.add',data:{name:'验收工程',path}});
+  await store.update({type:'project.add',data:{name:'未接入工程'}});
+  const task = {status:'review',branches:['main'],role:'human',owner:'林禾',result:'已提交文件'};
+  for (const [i,data] of [
+    {title:'核对结果文件',artifacts:'file.txt'}, {title:'核对报告内容'},
+    {title:'等待开发',status:'todo'}, {title:'分支不可用',branches:['missing']}, {title:'未绑定目录'}
+  ].entries()) await store.update({type:'task.add',projectId:i === 4 ? 2 : 1,data:{...task,...data}});
+  await writeFile(join(path,'附录.txt'),'notes');
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await page.setViewportSize({width:320,height:780});
+  await page.selectOption('#appearance','dark');
+  const start = async () => {
+    await act('batch-start');
+    await click('#select-all');
+    await click('[data-do=batch][data-op=ai-review]');
+    await loc('#review-plan [data-review-ready]').waitFor({timeout:15000});
+    assert.equal(await page.locator('[data-review-state=ready]').count(),2);
+    for (const id of [3,4,5]) {
+      const skipped = loc('[data-review-task="' + id + '"][data-review-state=skipped]');
+      assert.ok((await skipped.innerText()).trim().length);
+    }
+    assert.ok(await loc('#question').evaluate(el=>el.scrollWidth <= el.clientWidth+1));
+    const dirty = loc('#question [name=allowDirty]');
+    assert.ok(await dirty.evaluate(el=>el.required && !el.checked));
+    await dirty.check();
+    await confirm();
+    await loc('.batch-review-progress').waitFor();
+  };
+  await start();
+  await act('stop-batch-review'); await confirm();
+  await loc('.batch-review-progress').waitFor({state:'hidden',timeout:15000});
+  assert.deepEqual((await store.read()).tasks.map(t=>t.status),['review','review','todo','review','review']);
+  await page.setViewportSize({width:1366,height:800});
+  await page.selectOption('#appearance','light');
+  await start();
+  await page.reload();
+  await loc('.batch-review-progress').waitFor();
+  await loc('.batch-review-progress').waitFor({state:'hidden',timeout:25000});
+  const state = await store.read();
+  assert.deepEqual(state.tasks.map(t=>t.status),['done','review','todo','review','review']);
+  assert.ok(state.tasks.slice(2).every(t=>t.version===1));
+  await click('.task-card[data-id="2"]');
+  assert.match(await loc('.acceptance-result').innerText(),/待确认[\s\S]*缺少可核对的报告/);
+  assert.ok(await loc('[data-do=approve]').isVisible());
+  assert.deepEqual(errors,[]);
+});
+
+test('安装 Pi 后重新打开可直接指派，批量验收可指定独立模型与思考等级', {timeout:50000},async t=>{
+  let tools = ['Codex','Claude'];
+  const { page, loc, act, click, select, fill, confirm, closed, errors, store, path, synced } =
+    await setup(t,testAgent('acceptance',900),{discover:sampleCatalog,detect:async()=>tools});
+  await store.update({type:'project.add',data:{name:'工具检测',path}});
+  const data = {branches:['main'],role:'ai',owner:'Codex',model:'custom/model',effort:'medium',
+    status:'review',artifacts:'file.txt',result:'核对结果'};
+  for (const title of ['检查文档','检查报告']) await store.update({type:'task.add',projectId:1,data:{...data,title}});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await act('task');
+  assert.equal(await page.locator('#people option[value=Pi]').count(),0);
+  await act('close'); await closed();
+  tools = [...tools,'Pi'];
+  await act('task');
+  await loc('#people option[value=Pi]').waitFor({state:'attached'});
+  await click('[data-tab=details]');
+  await fill('owner','Pi');
+  await loc('#models option[value="deepseek/deepseek-flash"]').waitFor({state:'attached'});
+  await fill('model','deepseek/deepseek-flash');
+  await select('effort','low');
+  await act('close'); await confirm(); await closed();
+  await act('batch-start'); await click('#select-all'); await click('[data-op=ai-review]');
+  await page.selectOption('#review-agent','Pi');
+  await loc('#review-settings input').check();
+  await loc('#review-models option[value="deepseek/deepseek-v4-pro"]').waitFor({state:'attached'});
+  await fill('review-model','deepseek/deepseek-v4-pro');
+  assert.equal(await page.locator('#field-review-effort option[value=low]').count(),0);
+  await select('review-effort','high');
+  await loc('[data-review-ready]').waitFor({timeout:15000});
+  const started = page.waitForResponse(r=>r.url().endsWith('/api/run/batch'));
+  await confirm();
+  const {runs} = await (await started).json();
+  assert.equal(Object.keys(runs).length,2);
+  for (const r of Object.values(runs)) assert.deepEqual([r.agent,r.model,r.effort],['Pi','deepseek/deepseek-v4-pro','high']);
+  await loc('.batch-review-progress').waitFor();
+  await loc('.batch-review-progress').waitFor({state:'hidden',timeout:20000});
+  const state = await store.read();
+  assert.ok(state.tasks.every(t=>t.status==='done' && t.owner==='Codex' && t.model==='custom/model' && t.effort==='medium'));
+  assert.ok(state.events.filter(e=>e.actor==='AI 验收 · Pi' && e.kind==='task.approve').length===2);
+  assert.deepEqual(errors,[]);
+});
+
+test('外观跟随系统，手动切换保留视图与搜索，刷新后记住选择且导航不溢出', {timeout:45000}, async t=>{
+  const { page, ctx, url, loc, click, errors, store, path, synced } = await setup(t);
+  await store.update({type:'project.add',data:{name:'开发工程',path,color:'#173150',
+    overrides:[{scope:'branch',target:'main',color:'#073929'}]}});
+  await store.update({type:'task.add',projectId:1,data:{title:'验证配色',branches:['main']}});
+  const appearance = loc('#appearance');
+  const search = loc('#task-q');
+  const background = () => search.evaluate(el=>getComputedStyle(el).backgroundColor);
+  const expectMode = async (choice, effective) => {
+    await loc('html[data-appearance='+effective+']').waitFor();
+    assert.equal(await appearance.inputValue(),choice);
+  };
+  await page.emulateMedia({colorScheme:'light'});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await expectMode('system','light');
+  await click('[data-mode=list]');
+  await search.fill('配色');
+  const light = await background();
+  const customColors = () => page.locator('.task-table [data-color]').evaluateAll(els =>
+    els.map(el=>[el.dataset.color, getComputedStyle(el).color]));
+  const original = await customColors();
+  assert.equal(original.length,2);
+  await page.emulateMedia({colorScheme:'dark'});
+  await expectMode('system','dark');
+  const dark = await background();
+  assert.notEqual(dark,light);
+  (await customColors()).forEach(([swatch,color],i)=>{
+    assert.equal(swatch,original[i][0]);
+    assert.notEqual(color,original[i][1]);
+  });
+  await appearance.selectOption('light');
+  await expectMode('light','light');
+  assert.equal(await background(),light);
+  assert.deepEqual(await customColors(),original);
+  await page.emulateMedia({colorScheme:'light'});
+  await appearance.selectOption('dark');
+  await expectMode('dark','dark');
+  assert.equal(await search.inputValue(),'配色');
+  assert.equal(await loc('.task-name button').innerText(),'验证配色');
+  await page.reload(); await synced();
+  await expectMode('dark','dark');
+  assert.equal(await background(),dark);
+  await page.emulateMedia({media:'print'});
+  assert.equal(await background(),light);
+  await page.emulateMedia({media:'screen'});
+  const other = await ctx.newPage();
+  await other.goto(url);
+  await other.locator('html[data-appearance=dark]').waitFor();
+  await other.locator('#appearance').selectOption('light');
+  await expectMode('light','light');
+  await other.close();
+  await appearance.selectOption('dark');
+  for (const width of [1366,768,600,390,320]) {
+    await page.setViewportSize({width,height:800});
+    assert.ok(await loc('.bar').evaluate(bar=>[...bar.querySelectorAll('button, #appearance')].every(el=>{
+      const {left,right,width} = el.getBoundingClientRect();
+      return width > 0 && left >= 0 && right <= innerWidth + 1;
+    })), '导航控件超出窗口 ' + width);
+  }
+  await appearance.selectOption('system');
+  await expectMode('system','light');
+  await page.emulateMedia({colorScheme:'dark'});
+  await expectMode('system','dark');
+  assert.deepEqual(errors,[]);
+});
+
 test('筛选时控件不跳动，窄屏能看全任务标题、标签页和操作组', {timeout:45000}, async t=>{
   const { page, loc, click, errors, synced, store, path } = await setup(t);
   await store.update({type:'project.add',data:{name:'开发工程',path}});
@@ -244,13 +570,13 @@ test('筛选时控件不跳动，窄屏能看全任务标题、标签页和操�
     await loc('#task-q').fill('');
   }
   await click('.task-name button');
-  await loc('#field-title').waitFor();
+  await loc('#field-model').waitFor();
   const tabs = await boxes('.subtabs button');
   assert.equal(tabs.length,4);
   assert.equal(tabs[0].y,tabs[1].y);
   assert.equal(tabs[2].y,tabs[3].y);
   const actions = await boxes('.task-actions button:visible');
-  assert.equal(actions.length,3);
+  assert.equal(actions.length,4);
   assert.equal(new Set(actions.map(b=>b.y)).size,1);
   assert.ok(await loc('.dialog-foot').evaluate(el=>el.scrollWidth <= el.clientWidth + 1));
   await page.setViewportSize({width:1366,height:800});
@@ -323,6 +649,211 @@ test('横向滚动后分支名仍可见，多分支计数不被长名称截断�
   assert.deepEqual(errors,[]);
 });
 
+test('长分支下拉框保持布局，页面隐藏滚动条仍能滚动，键盘可选模型并切换工具', { timeout:45000 }, async t=>{
+  const { page, errors, loc, click, act, select, fill, synced, store } = await setup(t);
+  await store.update({type:'project.add',data:{name:'开发工程'}});
+  const branch = 'feat/' + 'a'.repeat(100) + '中文';
+  for (let i=0;i<6;i++) await store.update({type:'task.add',projectId:1,data:{
+    title:'任务 '+i,branches:[branch],role:'ai',owner:'Codex'}});
+  await page.setViewportSize({width:1280,height:480});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const filter = loc('#branch-filter');
+  const height = await filter.evaluate(el=>el.offsetHeight);
+  await filter.selectOption({index:2});
+  assert.equal(await filter.evaluate(el=>el.offsetHeight),height);
+  assert.equal(await page.evaluate(()=>document.documentElement.clientWidth),1280);
+  assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).scrollbarWidth),'none');
+  assert.match(await loc('.branch-name.mono').evaluate(el=>getComputedStyle(el).fontFamily),/DengXian/);
+  await page.mouse.move(10,400); await page.mouse.wheel(0,320);
+  await page.waitForFunction(()=>window.scrollY > 0);
+  await act('task');
+  assert.equal(await loc('#panel .dialog-body').evaluate(el=>getComputedStyle(el).scrollbarWidth),'none');
+  await loc('#models option[value="gpt-6.3-astra"]').waitFor({state:'attached'});
+  await click('#field-model');
+  await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
+  assert.equal(await loc('#field-model').inputValue(),'gpt-6.3-astra');
+  await select('effort','high');
+  await click('#field-owner'); await click('.suggestions:popover-open [data-value="Claude"]');
+  assert.equal(await loc('#field-model').inputValue(),'');
+  assert.equal(await loc('#field-effort').inputValue(),'');
+  await fill('model','custom/xyz');
+  await select('role','human');
+  assert.equal(await loc('#field-model').isVisible(),false);
+  await select('role','ai');
+  assert.equal(await loc('#field-model').inputValue(),'');
+  await fill('owner','Antigravity');
+  await loc('#models option[value="gemini-4-carbon-low"]').waitFor({state:'attached'});
+  await fill('model','gemini-4-carbon-low');
+  assert.equal(await page.locator('#field-effort option[value=xhigh]').count(),0);
+  await select('effort','high');
+  assert.equal(await loc('#field-model').inputValue(),'gemini-4-carbon-high');
+  await fill('model','gemini-4-neon-xhigh');
+  assert.equal(await loc('#field-effort').inputValue(),'xhigh');
+  await loc('#field-model').blur();
+  await click('#field-model'); await click('#models-choices [data-value=""]');
+  await select('effort','');
+  assert.equal(await loc('#field-model').inputValue(),'');
+  assert.equal(await loc('#field-effort').inputValue(),'');
+  assert.deepEqual(errors,[]);
+});
+
+test('动态模型列表按工具自动获取，刷新失败保留选择与缓存，工具切换丢弃迟到的结果', {timeout:45000}, async t=>{
+  let version = 1, count = 0, release, started;
+  const wait = new Promise(resolve => { release = resolve; });
+  const pending = new Promise(resolve => { started = resolve; });
+  t.after(release);
+  const discover = async (_, {agent}) => {
+    if (agent === 'Claude') { started(); await wait; return [{id:'slow-claude',efforts:['low']}]; }
+    count++;
+    if (version === 3) throw new Error('暂时离线');
+    return [{id:'future-model',efforts:version === 1 ? ['high','persistent'] : ['low','newlevel']},
+      {id:'edition-'+version,efforts:[]}];
+  };
+  const { page, errors, loc, fill, select, click, act, closed, submit, current, store } = await setup(t,undefined,{discover});
+  await store.update({type:'project.add',data:{name:'模型测试'}});
+  await store.update({type:'project.add',data:{name:'新项目'}});
+  await page.reload(); await act('add-task'); await fill('title','动态模型'); await select('role','ai');
+  await loc('#models option[value="edition-1"]').waitFor({state:'attached'});
+  const values = selector => page.locator(selector+' option').evaluateAll(nodes=>nodes.map(el=>el.value));
+  await fill('model','future-model'); await select('effort','high');
+  const projectId = await loc('#field-project').inputValue() === '1' ? '2' : '1';
+  const changed = page.waitForRequest(r=>r.url().endsWith('/api/agent/models') && r.postDataJSON().projectIds[0]===Number(projectId));
+  await select('project',projectId);
+  await changed;
+  await loc('#models option[value="edition-1"]').waitFor({state:'attached'});
+  assert.equal(await loc('#field-model').inputValue(),'');
+  assert.equal(await loc('#field-effort').inputValue(),'');
+  await fill('model','future-model');
+  assert.deepEqual(await values('#field-effort'),['','high','persistent']);
+  await select('effort','persistent');
+  version = 2;
+  await click('.model-refresh');
+  await loc('#models option[value="edition-2"]').waitFor({state:'attached'});
+  assert.equal(await loc('#field-effort').inputValue(),'persistent');
+  await select('effort','newlevel');
+  version = 3;
+  await click('.model-refresh');
+  await page.getByText('使用缓存',{exact:true}).waitFor();
+  assert.deepEqual(await values('#models'),['','future-model','edition-2']);
+  assert.equal(await loc('#field-effort').inputValue(),'newlevel');
+  await submit(); await closed(); await act('task');
+  await page.getByText('使用缓存',{exact:true}).waitFor();
+  assert.equal(count,3);
+  assert.equal((await current()).effort,'newlevel');
+  const late = page.waitForResponse(r=>r.url().endsWith('/api/agent/models') &&
+    r.request().postDataJSON().agent==='Claude' && r.request().postDataJSON().mode==='auto');
+  await fill('owner','Claude'); await pending;
+  await fill('owner','Codex');
+  await loc('#models option[value="edition-2"]').waitFor({state:'attached'});
+  release();
+  await (await late).finished();
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>resolve())));
+  assert.deepEqual(await values('#models'),['','future-model','edition-2']);
+  assert.equal(await loc('#field-model').inputValue(),'');
+  assert.equal(await loc('#field-effort').inputValue(),'');
+  assert.deepEqual(errors,[]);
+});
+
+test('独立 AI 领取后实时更新进度，保留编辑草稿且不再提供重复执行', {timeout:45000}, async t=>{
+  const { page, loc, act, fill, confirm, closed, synced, store, current, errors } = await setup(t);
+  await store.update({type:'project.add',data:{name:'独立会话'}});
+  await store.update({type:'task.add',projectId:1,data:{title:'验证进度',role:'ai',owner:'Codex',branches:['main'],
+    checks:[{text:'单测',done:false},{text:'联调',done:false}]}});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const poll = () => page.evaluate(()=>Board.poll());
+  const update = async (type,data,note) => {
+    await store.update({type,id:1,version:(await current()).version,actor:'AI · Codex',data,note});
+    await poll();
+  };
+  const start = loc('[data-do=start-run]');
+  const progress = () => loc('#task-progress').innerText();
+  await act('task');
+  assert.ok(await start.isVisible());
+  await update('task.claim',{owner:'Codex'});
+  assert.equal(await start.isVisible(),false);
+  assert.equal(await loc('[data-do=stop-run]').isVisible(),false);
+  assert.match(await progress(),/已认领[\s\S]*等待进度回报/);
+  await update('task.note',{},'已准备测试环境');
+  assert.match(await progress(),/已准备测试环境/);
+  await update('task.edit',{progress:'单测已通过，正在联调 <probe>',checks:[{text:'单测',done:true},{text:'联调',done:false}],commits:['ace1234']});
+  assert.match(await progress(),/正在联调 <probe>[\s\S]*验收 1\/2[\s\S]*1 个提交/);
+  await act('close'); await closed();
+  await loc('.doing .task-card').hover(); await loc('#task-preview').waitFor();
+  assert.match(await loc('#task-preview').innerText(),/正在联调 <probe>/);
+  assert.equal(await page.locator('#task-preview probe').count(),0);
+  await act('task'); await fill('description','正在编辑的说明');
+  await update('task.edit',{progress:'联调已结束，整理报告'});
+  assert.equal(await loc('#field-description').inputValue(),'正在编辑的说明');
+  assert.ok(await loc('#stale').isVisible());
+  assert.match(await progress(),/联调已结束/);
+  await act('close'); await confirm(); await closed();
+  await act('task');
+  await update('task.submit',{result:'联调报告已生成'});
+  assert.equal(await loc('#field-result').inputValue(),'联调报告已生成');
+  assert.ok(await loc('[data-do=approve]').isVisible());
+  assert.equal((await current()).progress,'');
+  await update('task.return',{},'补充集成验证');
+  assert.equal(await start.innerText(),'继续执行');
+  await store.update({type:'task.edit',id:1,version:(await current()).version,actor:'人工',data:{owner:'Antigravity'}});
+  await poll();
+  assert.equal(await start.innerText(),'继续执行');
+  assert.match(await progress(),/已退回 · 待执行[\s\S]*补充集成验证/);
+  assert.doesNotMatch(await progress(),/已认领|等待进度回报/);
+  assert.deepEqual(errors,[]);
+});
+
+test('阻塞任务可改派或单独解除，保留退回意见并等待手动启动', { timeout:45000 },async t=>{
+  const {page,loc,act,click,confirm,current,store,path,select,errors}=await setup(t,testAgent());
+  await store.update({type:'project.add',data:{name:'联调',path}});
+  await store.update({type:'task.add',projectId:1,data:{title:'调整排版',role:'ai',owner:'Codex',model:'custom/model',
+    effort:'high',branches:['main'],status:'review',result:'初版',artifacts:'slides.pptx'}});
+  await store.update({type:'task.return',id:1,version:1,note:'重排'});
+  const block=async()=>store.update({type:'task.edit',id:1,version:(await current()).version,data:{blocked:'运行服务异常'}});
+  await block();
+  await page.reload();await act('task');
+  const start=loc('[data-do=start-run]'),assign=loc('[data-do=assign]');
+  assert.equal(await assign.innerText(),'重新指派');
+  assert.equal(await start.isVisible(),false);
+  assert.equal(await loc('[data-do=submit-review]').isVisible(),false);
+  await act('assign');
+  const agent=loc('#question [name=agent]');
+  await agent.fill('Claude');
+  await click('#no');
+  assert.equal((await current()).owner,'Codex');
+  await act('assign');
+  await agent.fill('Antigravity');
+  assert.equal(await loc('#field-assign-model').inputValue(),'');
+  assert.equal(await loc('#question [name=unblock]').isChecked(),false);
+  await confirm();
+  await page.waitForFunction(()=>Board.editor.original.owner==='Antigravity');
+  assert.equal((await current()).blocked,'运行服务异常');
+  assert.equal(await start.isVisible(),false);
+  await act('unblock');
+  await start.waitFor();
+  assert.equal(await start.innerText(),'继续执行');
+  assert.match(await loc('#task-progress').innerText(),/退回意见 · 重排/);
+  assert.equal((await current()).artifacts,'slides.pptx');
+  await block();await page.evaluate(()=>Board.poll());
+  await act('assign');
+  await agent.fill('Codex');
+  await loc('#question [name=unblock]').check();
+  await confirm();await start.waitFor();
+  const updated=await current();
+  assert.equal(updated.owner,'Codex');
+  assert.equal(updated.runState,'returned');
+  assert.equal(updated.status,'doing');
+  assert.equal(updated.blocked,'');
+  assert.equal(updated.result,'初版');
+  assert.deepEqual(await page.evaluate(()=>Object.keys(Board.runs)),[]);
+  await page.setViewportSize({width:390,height:844});
+  await act('assign');await select('assign-role','human');
+  await agent.fill('测试人员');await confirm();
+  await page.waitForFunction(()=>Board.editor.original.role==='human');
+  assert.equal((await current()).status,'todo');
+  assert.equal(await start.isVisible(),false);
+  assert.deepEqual(errors,[]);
+});
+
 test('浏览器接入工程，桌面修改写入本地分支，AI 提交后保留并合并草稿', { timeout: 75000 }, async t=>{
   const { page, errors, loc, fill, act, button, submit, confirm, closed, synced, current, parent, path, git } = await setup(t);
   const initial = git('rev-parse','HEAD');
@@ -341,11 +872,12 @@ test('浏览器接入工程，桌面修改写入本地分支，AI 提交后保�
   await act('task'); await act('handoff');
   assert.equal(await loc('#brief-mode').inputValue(), 'project');
   assert.match(await loc('#brief-text').inputValue(),/board\/tasks:tasks\.jsonl.*id=1/);
+  assert.match(await loc('#brief-text').inputValue(),/git show refs\/board\/guide:TASKS\.md/);
   await loc('#no').click();
   await fill('description','窗口草稿');
   const dir = join(parent,'worktree');
   git('worktree','add','-q',dir,'board/tasks');
-  await writeFile(join(dir,'tasks.jsonl'),JSON.stringify({ ...read(), status:'doing', role:'ai', owner:'Codex' }) + '\n');
+  await writeFile(join(dir,'tasks.jsonl'),JSON.stringify({ ...read(), status:'doing', role:'ai', owner:'Codex',progress:'工程回归已完成 4 项' }) + '\n');
   git('-C',dir,'commit','-qm','AI update','--','tasks.jsonl');
   git('worktree','remove',dir);
   await submit(); await loc('[data-error]:visible').waitFor();
@@ -358,12 +890,229 @@ test('浏览器接入工程，桌面修改写入本地分支，AI 提交后保�
   await submit(); await closed(); await synced();
   assert.equal(read().description,'窗口草稿');
   assert.equal(read().status,'doing');
+  assert.equal(read().progress,'工程回归已完成 4 项');
   assert.equal((await current()).owner,'Codex');
   assert.equal(git('rev-parse','HEAD'), initial);
   assert.equal(git('status','--porcelain'),'');
   await page.reload(); await loc('.task-card').waitFor(); await synced();
   assert.equal(await page.locator('.task-card').count(),1);
   assert.match(await loc('.task-card').innerText(),/桌面已保存/);
+  await act('task');
+  assert.equal(await loc('[data-do=start-run]').isVisible(),false);
+  assert.match(await loc('#task-progress').innerText(),/工程回归已完成 4 项/);
+  await act('close'); await closed();
+  assert.deepEqual(errors,[]);
+});
+
+test('负责人按项目、归档状态与责任方分组，清空名称后仍可按 AI 筛选', {timeout:45000}, async t=>{
+  const { page, errors, loc, select, click, act, confirm, closed, synced, store } = await setup(t);
+  for (const name of ['甲','乙','归档工程']) await store.update({type:'project.add',data:{name}});
+  const rows = [[1,'ai','专用助手'],[1,'human','张三'],[1,'ai','旧助手'],[2,'ai','其他助手'],[3,'human','归档成员'],[1,'ai','']];
+  for (const [projectId,role,owner] of rows) {
+    await store.update({type:'task.add',projectId,data:{title:owner || '未命名 AI',role,owner}});
+  }
+  await store.update({type:'task.archive',id:3,version:1});
+  await store.update({type:'project.archive',id:3,version:1});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const names = id => page.locator('#'+id+' option').evaluateAll(nodes=>nodes.map(el=>el.value));
+  const role = loc('#role-filter');
+  assert.ok((await names('role-filter')).includes('ai:其他助手'));
+  assert.doesNotMatch(await role.textContent(),/旧助手|归档成员/);
+  await loc('#project-select').selectOption('1');
+  assert.deepEqual(await names('role-filter'),['','none','ai','ai:专用助手','human','human:张三']);
+  await act('archive-filter');
+  assert.deepEqual(await names('role-filter'),['','none','ai','ai:旧助手','human']);
+  await act('archive-filter');
+  await role.selectOption('ai:专用助手');
+  assert.equal(await page.locator('.task-card').count(),1);
+  await act('task');
+  assert.deepEqual((await names('people')).sort(),['Antigravity','Claude','Codex','专用助手']);
+  await select('role','human');
+  assert.equal(await loc('#field-owner').inputValue(),'');
+  assert.deepEqual(await names('people'),['张三']);
+  await act('close'); await confirm(); await closed();
+  await act('batch-start'); await click('#select-all'); await click('[data-op=edit]');
+  await select('batch-role','human');
+  assert.deepEqual(await names('batch-people'),['张三']);
+  await select('batch-role','ai');
+  assert.ok((await names('batch-people')).includes('专用助手'));
+  await confirm(); await loc('[data-do=batch-start]').waitFor();
+  assert.equal(await role.inputValue(),'');
+  assert.doesNotMatch(await role.textContent(),/专用助手/);
+  await role.selectOption('ai');
+  assert.equal(await page.locator('.task-card').count(),2);
+  assert.deepEqual(errors,[]);
+});
+
+test('项目主题色和分支配色在筛选、展开、预览与不同视图中保持一致', {timeout:45000}, async t=>{
+  const { page, loc, click, button, store, synced, path, errors } = await setup(t);
+  await store.update({type:'project.add',data:{name:'甲工程',path}});
+  await store.update({type:'project.add',data:{name:'乙工程'}});
+  for (const [projectId, title, branches] of [
+    [1,'联调',['main','feat/rtl']], [1,'单测',['feat/rtl']], [2,'对照',['main']], [1,'复核',['main']]
+  ]) await store.update({type:'task.add',projectId,data:{title,branches,priority:'P1'}});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const card = id => '.task-card[data-id="' + id + '"]';
+  const color = selector => loc(selector).evaluate(el=>getComputedStyle(el).color);
+  const colors = selector => Promise.all(['.card-project','.branch-name','.priority'].map(s=>color(selector+' '+s)));
+  const first = await colors(card(1));
+  const second = await colors(card(2));
+  const other = await colors(card(3));
+  assert.deepEqual(await colors(card(4)),first);
+  assert.equal(first[0],second[0]);
+  assert.notEqual(first[1],second[1]);
+  assert.notEqual(first[0],other[0]);
+  assert.notEqual(first[1],other[1]);
+  assert.equal(first[2],other[2]);
+  await loc(card(1)).hover(); await loc('#task-preview').waitFor();
+  assert.deepEqual(await colors('#task-preview'),first);
+  assert.equal(await color('#task-preview .branch-name bdi'),second[1]);
+  await loc('#project-select').selectOption('1');
+  await loc('#task-q').fill('单测');
+  await loc('.todo h2').dblclick();
+  assert.deepEqual(await colors('.expanded '+card(2)),second);
+  await click('.lane-toggle'); await loc('#task-q').fill('');
+  await button('按分支');
+  assert.deepEqual(await colors('.matrix '+card(1)),first);
+  await button('列表');
+  const row = '.task-table tr:has([data-id="2"])';
+  assert.equal(await color(row+' td:nth-child(2)'),first[0]);
+  assert.equal(await color(row+' .branch-name'),second[1]);
+  await click(row+' [data-id="2"]');
+  assert.equal(await color('#chosen-branches .mono'),second[1]);
+  await page.keyboard.press('Escape');
+  await click('nav [data-view="git"]');
+  assert.equal(await color('.git-table [data-branch="feat/rtl"] bdi'),second[1]);
+  assert.deepEqual(errors,[]);
+});
+
+test('自定义主题色按项目和分支保存，自动分支跟随项目，单独恢复不清空约定', {timeout:45000}, async t=>{
+  const { page, loc, click, submit, closed, synced, select, fill, store, path, errors } = await setup(t);
+  await store.update({type:'project.add',data:{name:'甲工程',path,
+    overrides:[{scope:'branch',target:'feat/rtl',guide:'保留说明',verify:'make rtl',base:'main'}]}});
+  await store.update({type:'project.add',data:{name:'乙工程'}});
+  for (const [projectId,title,branches] of [[1,'主线',['main','feat/rtl']],[1,'联调',['feat/rtl']],[2,'对照',['main']]]) {
+    await store.update({type:'task.add',projectId,data:{title,branches}});
+  }
+  const board = async () => { await click('nav [data-view=board]'); await page.mouse.move(0,0); };
+  const edit = async () => { await click('nav [data-view=projects]'); await click('[data-do=edit-project][data-p="1"]'); };
+  const scope = name => click('[data-scope="'+name+'"]');
+  const branch = name => select('scope-target',name);
+  const save = async () => { await submit(); await closed(); await synced(); };
+  const color = selector => loc(selector).evaluate(el=>getComputedStyle(el).color);
+  const projectColor = () => color('.task-card[data-id="1"] .card-project');
+  const shade = id => color('.task-card[data-id="'+id+'"] .branch-name');
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const before = await Promise.all([projectColor(),shade(1),shade(2),shade(3)]);
+  await edit();
+  assert.equal(await loc('#color-field .color-picker').innerText(),'自动');
+  await fill('color','#713859');
+  await scope('branch'); await branch('main');
+  const inherited = await loc('#field-scope-color').inputValue();
+  await fill('scope-color','#174563');
+  await fill('scope-verify','make test'); await click('#scope-reset');
+  assert.equal(await loc('#field-scope-verify').inputValue(),'');
+  assert.equal(await loc('#field-scope-color').inputValue(),'#174563');
+  await branch('feat/rtl');
+  assert.equal(await loc('#scope-color-field .color-picker').innerText(),'自动');
+  await fill('scope-color','#336611'); await click('#scope-color-field button');
+  assert.equal(await loc('#field-scope-guide').inputValue(),'保留说明');
+  await scope('worktree');
+  assert.equal(await loc('#scope-color-field').isVisible(),false);
+  await scope('branch'); await branch('main');
+  assert.equal(await loc('#field-scope-color').inputValue(),'#174563');
+  await save();
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  assert.equal(await projectColor(),'rgb(113, 56, 89)');
+  assert.equal(await shade(1),'rgb(23, 69, 99)');
+  assert.notEqual(await shade(2),before[2]);
+  assert.equal(await shade(3),before[3]);
+  await loc('.task-card[data-id="1"]').hover(); await loc('#task-preview').waitFor();
+  assert.equal(await color('#task-preview .branch-name'),await shade(1));
+  assert.equal(await color('#task-preview .branch-name bdi'),await shade(2));
+  await edit(); await click('#color-field button');
+  await scope('branch'); await branch('main');
+  assert.equal(await loc('#field-scope-color').inputValue(),'#174563');
+  await page.setViewportSize({width:375,height:660});
+  assert.ok(await loc('#panel .dialog-body').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await click('#scope-color-field button');
+  assert.notEqual(await loc('#field-scope-color').inputValue(),inherited);
+  await save(); await board();
+  assert.deepEqual(await Promise.all([projectColor(),shade(1),shade(2),shade(3)]),before);
+  const [p] = (await store.read()).projects;
+  assert.equal(p.overrides.length,1);
+  const {target,base,guide,verify} = p.overrides[0];
+  assert.deepEqual([target,base,guide,verify],['feat/rtl','main','保留说明','make rtl']);
+  await click('nav [data-view=projects]'); await click('[data-do=new-project]');
+  await fill('name','浅色工程'); await fill('color','#ffffff'); await save();
+  const swatch = '.project-table [data-p="3"] [data-color]';
+  assert.equal(await loc(swatch).getAttribute('data-color'),'#ffffff');
+  assert.notEqual(await color(swatch),'rgb(255, 255, 255)');
+  assert.deepEqual(errors,[]);
+});
+
+test('状态列双击全宽平铺，筛选、悬浮、新建和全选只作用于当前列，支持还原', {timeout:45000}, async t=>{
+  const {page,loc,click,act,button,store,synced,closed,errors} = await setup(t);
+  await store.update({type:'project.add',data:{name:'分栏项目'}});
+  for (let i=0;i<12;i++) {
+    await store.update({type:'task.add',projectId:1,data:{
+      title:'测试分栏任务 ' + i, status:i<9?'todo':i<11?'doing':'done', branches:['main'], description:'悬浮验证'
+    }});
+  }
+  const before = await store.read();
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const lanes = page.locator('.kanban .lane');
+  const cards = page.locator('.kanban .task-card');
+  const laneWidth = async () => (await lanes.first().boundingBox()).width;
+  const expand = name => loc('.lane.' + name + ' h2').dblclick();
+  const escape = () => page.keyboard.press('Escape');
+  const order = await page.locator('.todo .task-card').evaluateAll(nodes=>nodes.map(el=>el.dataset.id));
+  const normalWidth = await laneWidth();
+  await loc('#task-q').fill('分栏');
+  await expand('todo');
+  assert.equal(await lanes.count(),1);
+  assert.equal(await laneWidth(),(await loc('#results').boundingBox()).width);
+  assert.ok((await laneWidth())>3*normalWidth);
+  assert.deepEqual(await cards.evaluateAll(nodes=>nodes.map(el=>el.dataset.id)),order);
+  const a = await cards.first().boundingBox(), b = await cards.nth(1).boundingBox();
+  assert.ok(b.x>a.x && b.y===a.y);
+  await cards.first().hover(); await loc('#task-preview').waitFor();
+  assert.match(await loc('#task-preview').innerText(),/悬浮验证/);
+  assert.deepEqual(await cards.nth(1).boundingBox(),b);
+  await cards.first().click(); await loc('#field-title').waitFor();
+  await escape(); await closed();
+  assert.equal(await lanes.count(),1);
+  await loc('#task-q').fill('不存在');
+  assert.equal(await cards.count(),0);
+  await button('返回');
+  assert.equal(await loc('#task-q').inputValue(),'不存在');
+  await loc('#task-q').fill('分栏');
+  assert.equal(await lanes.count(),4);
+  await loc('.lane.doing').dblclick({position:{x:3,y:130}});
+  await act('refresh'); await synced();
+  assert.equal(await lanes.count(),1);
+  assert.equal(await cards.count(),2);
+  await button('批量管理'); await click('#select-all');
+  assert.equal(await loc('#selection-count').innerText(),'已选 2 项');
+  await escape(); assert.equal(await lanes.count(),1);
+  await escape(); assert.equal(await lanes.count(),4);
+  assert.equal(await loc('#task-q').inputValue(),'分栏');
+  await expand('review');
+  assert.equal(await cards.count(),0);
+  await button('新建任务');
+  assert.equal(await loc('#field-status').inputValue(),'review');
+  await escape(); await closed();
+  await loc('.lane.review header').dblclick();
+  assert.equal(await lanes.count(),4);
+  await loc('.lane.done .lane-toggle').focus(); await page.keyboard.press('Enter');
+  assert.equal(await cards.count(),1);
+  await page.setViewportSize({width:375,height:720});
+  assert.ok(await loc('.kanban').evaluate(el=>el.scrollWidth===el.clientWidth));
+  await button('列表');
+  assert.equal(await page.locator('.task-table tbody tr').count(),12);
+  await button('按状态');
+  assert.equal(await lanes.count(),4);
+  assert.deepEqual(await store.read(),before);
   assert.deepEqual(errors,[]);
 });
 
@@ -403,9 +1152,11 @@ test('三种视图多选、筛选、跨项目修改与归档，确认后永久�
   assert.ok(await loc('#question button[type=submit]').isDisabled());
   await select('batch-status','doing'); await select('batch-priority','P1');
   await select('batch-role','ai'); await fill('batch-owner','Codex'); await fill('batch-due','2027-02-02');
+  await fill('batch-model','custom/model'); await select('batch-effort','medium');
   await confirm(); await finished();
   const tasks = (await store.read()).tasks.sort((a,b)=>a.id-b.id);
   assert.ok([tasks[0],tasks[2]].every(t=>t.status==='doing' && t.priority==='P1' && t.owner==='Codex' && t.due==='2027-02-02'));
+  assert.ok([tasks[0],tasks[2]].every(t=>t.model==='custom/model' && t.effort==='medium'));
   assert.equal(tasks[1].version,1);
   assert.match(git('show','board/tasks:tasks.jsonl'),/Codex/);
   await loc('#priority-filter').selectOption('P1');
@@ -687,8 +1438,9 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await button('按状态');
   });
   await expected('复制交接、接收远端 JSON、预览并回填',async()=>{
-    await launch(); await act('assign');
-    await confirm();
+    await launch();
+    assert.ok(await loc('[data-do=start-run]').isVisible());
+    await act('handoff');
     await loc('#brief-text').waitFor();
     await loc('#brief-mode').selectOption('remote');
     const brief = await loc('#brief-text').inputValue();
@@ -835,9 +1587,11 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await closed();
     await page.route('http://127.0.0.1:4178/api/ping',r=>r.fulfill({ contentType:'application/json',headers:{'Access-Control-Allow-Origin':'null'},body:'{}' }));
     await page.goto(pathToFileURL(join(ROOT,'index.html')).href);
+    await loc('#appearance').selectOption('dark');
     await act('new-project'); await fill('name','离线'); await submit(); await closed();
     await act('add-task'); await fill('title','离线任务'); await submit(); await closed();
     await page.reload(); await loc('.task-card').waitFor();
+    assert.equal(await loc('html').getAttribute('data-appearance'),'dark');
     assert.match(await text('.task-card'),/离线任务/);
     await click('.task-card'); await act('close'); await closed();
     await page.evaluate(()=>localStorage.setItem(Board.storage+':backup',JSON.stringify(Board.state)));

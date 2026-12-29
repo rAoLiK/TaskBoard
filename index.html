@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
   <title>任务看板</title>
   <link rel="icon" href="data:,">
@@ -15,7 +15,7 @@
   <script defer src="web/views.js"></script>
   <script defer src="web/history.js"></script>
   <script defer src="web/dialogs.js"></script>
-  <script defer src="web/app.js"></script>
+  <script defer blocking="render" src="web/app.js"></script>
 </head>
 <body>
   <header class="mast">
@@ -30,6 +30,18 @@
         <span id="sync" aria-live="polite"></span>
         <button class="link" data-do="refresh" id="refresh">刷新</button>
         <button class="link" data-do="backup">备份与迁移</button>
+        <label class="appearance">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M10 2.5a7.5 7.5 0 0 1 0 15z" fill="currentColor"/>
+          </svg>
+          外观
+          <select id="appearance" aria-label="外观">
+            <option value="system">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </label>
       </div>
     </div>
   </header>

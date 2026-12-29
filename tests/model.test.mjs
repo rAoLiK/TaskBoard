@@ -10,17 +10,110 @@ const { apply, blank, ref, validate } = core;
 const starting = () => apply(blank(), { type: 'project.add', data: { name: '测试', base: 'main' } });
 const add = title => ({ type: 'task.add', projectId: 1, data: { title } });
 const task = () => apply(starting(), add('测试多分支'));
+test('项目、分支、工作树逐项继承，切换分支保留目录约定，旧备份仍可读取', () => {
+  const legacy = starting();
+  delete legacy.projects[0].overrides;
+  delete legacy.projects[0].verify;
+  const initial = validate(legacy);
+  assert.deepEqual(initial.projects[0].overrides,[]);
+  const state = apply(initial,{type:'project.edit',id:1,version:1,data:{
+    guide:'通用', verify:'make test', overrides:[
+      {scope:'branch',target:'demo',guide:'演示',base:'release',verify:'make demo'},
+      {scope:'branch',target:'release',guide:'维护',mode:'replace'},
+      {scope:'worktree',target:'/work/Demo',guide:'独立环境',base:'missing'},
+      {scope:'worktree',target:'D:\\Dev\\Demo',mode:'replace',guide:'Windows',verify:'test.cmd'},
+      {scope:'branch',target:'empty',guide:'   '}
+    ]
+  }});
+  const p = validate(JSON.parse(JSON.stringify(state))).projects[0];
+  assert.equal(p.overrides.length,4);
+  const repo = {kind:'repo',base:'main',branches:[{name:'main'},{name:'demo',worktree:'/work/Demo'},{name:'release'}]};
+  assert.deepEqual(core.settingsFor(p,'demo',repo),{scope:'worktree',base:'release',missingBase:'missing',
+    guide:'通用\n\n演示\n\n独立环境',verify:'make demo'});
+  assert.equal(core.settingsFor(p,'demo',repo,'/work/demo').scope,'branch');
+  assert.equal(core.settingsFor(p,'release',repo,'/work/Demo').guide,'维护\n\n独立环境');
+  assert.equal(core.settingsFor(p,'release',repo,'/work/Demo').verify,'make test');
+  assert.deepEqual(core.settingsFor(p,'main',repo,'d:/dev/DEMO/'),{scope:'worktree',base:'main',guide:'Windows',verify:'test.cmd',missingBase:''});
+  assert.equal(core.settingsFor(p,'demo').guide,'通用\n\n演示');
+  const edited = apply(state,{type:'project.edit',id:1,version:2,data:{guide:'通用更新'}});
+  assert.equal(core.settingsFor(edited.projects[0],'demo',repo).guide,'通用更新\n\n演示\n\n独立环境');
+  assert.equal(core.settingsFor(p,'main',repo).guide,'通用');
+  assert.equal(core.settingsFor({...p,overrides:[]},'demo',repo).scope,'project');
+});
+
+test('项目和分支主题色随备份保存，颜色不改变任务和 AI 配置', () => {
+  const legacy = task();
+  delete legacy.projects[0].color;
+  const initial = validate(legacy);
+  assert.equal(initial.projects[0].color,'');
+  const edit = data => apply(initial,{type:'project.edit',id:1,version:1,data});
+  const main = {scope:'branch',target:'main',color:'#0055AA'};
+  const state = edit({color:'#00705F',guide:'通用',overrides:[
+    main, {scope:'branch',target:'demo',color:'#883333',guide:'演示'}, {scope:'branch',target:'topic',color:''}
+  ]});
+  const restored = apply(blank(),{type:'restore',revision:0,data:JSON.parse(JSON.stringify(state))});
+  const p = restored.projects[0];
+  assert.equal(p.color,'#00705f');
+  assert.deepEqual(p.overrides.map(row=>row.color),['#0055aa','#883333']);
+  assert.deepEqual(core.settingsFor(p,'main'),core.settingsFor({...p,overrides:[]},'main'));
+  assert.equal(core.settingsFor(p,'demo').guide,'通用\n\n演示');
+  assert.deepEqual(state.tasks,initial.tasks);
+  const reset = apply(state,{type:'project.edit',id:1,version:2,
+    data:{color:'',overrides:p.overrides.map(row=>({...row,color:''}))}}).projects[0];
+  assert.equal(reset.color,'');
+  assert.deepEqual(reset.overrides.map(row=>row.target),['demo']);
+  assert.equal(reset.overrides[0].guide,'演示');
+  for (const color of ['red','#FFF','#00000000','#000000" onclick="x',42,null]) {
+    assert.throws(()=>edit({color}),/主题色/);
+    assert.throws(()=>edit({overrides:[{...main,color}]}),/主题色/);
+  }
+  assert.throws(()=>edit({overrides:[{...main,scope:'worktree',target:'/work/repo'}]}),/工作树不单独设置/);
+});
+
+test('独立配置校验范围、引用、绝对路径与重复项', () => {
+  const set = overrides => apply(starting(),{type:'project.edit',id:1,version:1,data:{overrides}});
+  const branch = {scope:'branch',target:'main',guide:'开发'};
+  const tree = {scope:'worktree',target:'C:/checkout',base:'main'};
+  for (const invalid of [[branch,branch],[tree,{...tree,target:'c:\\CHECKOUT'}],[{...tree,target:'../relative'}],
+    [{...tree,target:'/work/../bad'}],[{...branch,target:'board/tasks'}],[{...branch,base:'-bad'}],
+    [{...branch,mode:'unknown'}],[{...branch,scope:'machine'}],[{...branch,verify:'x'.repeat(2001)}]]) {
+    assert.throws(() => set(invalid),core.BoardError);
+  }
+});
+
 test('三方草稿合并保持责任方和负责人一致，禁止合入已归档任务',()=>{
   const s = task();
   const base = s.tasks[0];
-  const local = { ...base, role:'ai', owner:'Codex', title:'甲版', branches:['main'] };
+  const local = { ...base, role:'ai', owner:'Codex', model:'custom/model', effort:'medium', title:'甲版', branches:['main'] };
   const latest = { ...base, role:'human', owner:'人', title:'乙版', result:'新结果', version:2 };
   const merge = core.reconcile(base,local,latest);
   assert.deepEqual(merge.conflicts.map(c=>c.key),['title','role']);
-  assert.deepEqual(merge.conflicts[1].local,{role:'ai',owner:'Codex'});
+  assert.deepEqual(merge.conflicts[1].local,{role:'ai',owner:'Codex',model:'custom/model',effort:'medium'});
   assert.deepEqual(merge.merged.branches,['main']);
   assert.equal(merge.merged.result,'新结果');
   assert.throws(()=>core.reconcile(base,local,{...latest,archived:true}),/归档/);
+});
+test('按任务覆盖模型和思考等级，变更工具或改派人工时清空旧设置',()=>{
+  let state = task();
+  const edit = data => {
+    state = apply(state, { type:'task.edit', id:1, version:state.tasks[0].version, data });
+    const {model,effort} = state.tasks[0];
+    return [model,effort];
+  };
+  assert.deepEqual(edit({role:'ai',owner:'Codex'}),['','']);
+  assert.deepEqual(edit({model:'custom/model-1',effort:'medium'}),['custom/model-1','medium']);
+  assert.deepEqual(edit({priority:'P1'}),['custom/model-1','medium']);
+  for (const model of ['--flag','a b','a;echo','a\nb']) assert.throws(()=>edit({model}),/模型/);
+  for (const effort of ['--flag','a b','a;echo','a\nb']) assert.throws(()=>edit({effort}),/思考等级/);
+  assert.deepEqual(edit({owner:'Claude'}),['','']);
+  assert.deepEqual(edit({model:'opus[1m]',effort:'high'}),['opus[1m]','high']);
+  assert.deepEqual(edit({owner:'Claude Code'}),['opus[1m]','high']);
+  assert.deepEqual(edit({effort:'future_level'}),['opus[1m]','future_level']);
+  assert.deepEqual(edit({owner:'agy',model:'gemini-4-carbon-low'}),['gemini-4-carbon-low','']);
+  assert.throws(()=>edit({effort:'xhigh'}),/不一致/);
+  assert.throws(()=>edit({effort:'high'}),/不一致/);
+  assert.deepEqual(edit({model:'gemini-4-carbon-high',effort:'high'}),['gemini-4-carbon-high','high']);
+  assert.deepEqual(edit({role:'human',owner:'测试人员'}),['','']);
 });
 async function storeFor(t) {
   const dir = await mkdtemp(join(tmpdir(), 'board-store-'));
@@ -47,6 +140,48 @@ test('AI 领取、提交、退回、复审和人工验收，历史不可变', ()
   assert.equal(s.tasks[0].status, 'done');
   assert.equal(s.revision, 7);
   assert.deepEqual(s, validate(s));
+});
+test('退回后人工改派保留待执行状态，旧记录可识别且不得越过独立回报', () => {
+  let s = apply(task(), {type:'task.claim',id:1,version:1,actor:'AI · Antigravity',data:{owner:'Antigravity'}});
+  s = apply(s,{type:'task.submit',id:1,version:2,actor:'AI · Antigravity',data:{result:'初版'}});
+  s = apply(s,{type:'task.return',id:1,version:3,note:'调整版式'});
+  s = apply(s,{type:'task.edit',id:1,version:4,actor:'人工',data:{owner:'Codex',model:'test',effort:'high'}});
+  assert.equal(s.tasks[0].runState,'returned');
+  assert.equal(core.canStart(s.tasks[0],s.events),true);
+  const legacy = validate(s);
+  delete legacy.tasks[0].runState;
+  assert.equal(core.executionState(legacy.tasks[0],legacy.events),'returned');
+  assert.equal(core.canStart(legacy.tasks[0],legacy.events),true);
+  assert.equal(legacy.tasks[0].runState,undefined);
+  assert.equal(core.canStart(legacy.tasks[0],[...legacy.events,{taskId:1,kind:'task.sync'}]),false);
+  const claimed = apply(s,{type:'task.edit',id:1,version:5,actor:'AI · Codex',data:{progress:'已开始复核'}});
+  assert.equal(core.canStart(claimed.tasks[0],claimed.events),false);
+  const note = apply(s,{type:'task.note',id:1,actor:'AI · Codex',note:'接手修改'});
+  assert.equal(core.canStart(note.tasks[0],note.events),false);
+});
+test('阻塞时不能用旧结果送审，解除阻塞保留退回、交付和独立认领边界', () => {
+  let s = apply(task(),{type:'task.claim',id:1,version:1,data:{owner:'Codex'}});
+  s = apply(s,{type:'task.submit',id:1,version:2,data:{result:'旧结果',artifacts:'slides.pptx'}});
+  s = apply(s,{type:'task.return',id:1,version:3,note:'修改排版'});
+  s = apply(s,{type:'task.edit',id:1,version:4,data:{blocked:'运行失败'}});
+  assert.equal(core.canStart(s.tasks[0],s.events),false);
+  assert.throws(()=>apply(s,{type:'task.submit',id:1,version:5}),/解除阻塞/);
+  assert.throws(()=>apply(s,{type:'task.edit',id:1,version:5,data:{status:'review'}}),/解除阻塞/);
+  assert.throws(()=>apply(s,{type:'task.batch',items:[{id:1,version:5}],op:'edit',data:{status:'review'}}),/解除阻塞/);
+  const updated = apply(s,{type:'task.edit',id:1,version:5,actor:'AI · Codex',data:{blocked:''},note:'环境已恢复'});
+  const t = updated.tasks[0];
+  assert.equal(t.runState,'returned');
+  assert.equal(core.canStart(t,updated.events),true);
+  assert.equal(t.result,'旧结果');
+  assert.equal(t.artifacts,'slides.pptx');
+  assert.equal(updated.events.at(-1).summary,'解除阻塞');
+  assert.ok(updated.events.some(e=>e.note==='修改排版'));
+  const progress = apply(s,{type:'task.edit',id:1,version:5,actor:'AI · Codex',data:{blocked:'',progress:'正在重排'}});
+  assert.equal(core.canStart(progress.tasks[0],progress.events),false);
+  const claimed = apply(task(),{type:'task.claim',id:1,version:1,data:{owner:'Codex'}});
+  const waiting = apply(claimed,{type:'task.edit',id:1,version:2,data:{blocked:'缺少输入'}});
+  const resolved = apply(waiting,{type:'task.edit',id:1,version:3,data:{blocked:''}});
+  assert.equal(core.canStart(resolved.tasks[0],resolved.events),false);
 });
 test('拒绝陈旧修改，留言可并发追加', () => {
   const s = task();

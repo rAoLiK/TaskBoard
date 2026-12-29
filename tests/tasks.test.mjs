@@ -30,10 +30,43 @@ test('每行一个任务，只保存非默认字段，拒绝无效行和重复�
   const row = { id: 1, title, status: 'todo' };
   const data = JSON.stringify(row);
   assert.deepEqual(compact(parseTasks(data)[0]), row);
+  const assigned = { ...row, role:'ai', owner:'Codex' };
+  assert.deepEqual(compact(parseTasks(JSON.stringify(assigned))[0]), assigned);
+  const configured = { ...assigned, model:'custom/model', effort:'medium' };
+  assert.deepEqual(compact(parseTasks(JSON.stringify(configured))[0]), configured);
   for (const raw of [data + '\n' + data, 'null', '[1]', '{}', '{', JSON.stringify({ ...row, owner: 'A' }),
     JSON.stringify({ ...row, host: 'x' }), JSON.stringify({ ...row, status: 'xxx' })]) {
     assert.throws(() => parseTasks(raw), /tasks\.jsonl 第/);
   }
+});
+
+test('工程写回人工账号时只清空 AI 名称，保留交付、归档、人工与其他工具', async t => {
+  const { store, git, parent } = await fixture(t);
+  await writeFile(join(store.dir, 'human-owners.json'), '["Alex.Chen"]');
+  await linkProject(store, 1, { init: true });
+  const dir = join(parent, 'source');
+  git('worktree','add','--quiet',dir,'board/tasks');
+  const task = { id: 1, title, status: 'review', result: '验证完成', role: 'ai', owner: 'ALEX.CHEN' };
+  const rows = [task, { ...task, id:2, archived:true }, { ...task, id:3, role:'human' },
+    { ...task, id:4, owner:'专用助手' }];
+  await writeFile(join(dir,'tasks.jsonl'), rows.map(row=>JSON.stringify(row)).join('\n') + '\n');
+  git('-C',dir,'commit','-qm','external task update','--','tasks.jsonl');
+  git('worktree','remove',dir);
+  const head = git('rev-parse','board/tasks');
+  const { state } = await syncTasks(store);
+  assert.deepEqual(state.tasks.map(row=>[row.role,row.owner]), [
+    ['ai',''], ['ai',''], ['human','ALEX.CHEN'], ['ai','专用助手']
+  ]);
+  assert.equal(state.tasks[1].archived, true);
+  assert.ok(state.tasks.every(row=>row.status === 'review' && row.result === '验证完成'));
+  assert.ok(!state.events.some(e => e.summary.includes('AI · ALEX.CHEN')));
+  assert.deepEqual((await syncTasks(store)).state, state);
+  assert.equal(git('rev-parse','board/tasks'), head);
+  const backup = structuredClone(state);
+  backup.tasks[0].owner = 'alex.chen';
+  const restored = await store.update({type:'restore',revision:state.revision,data:backup});
+  assert.equal(restored.tasks[0].owner, '');
+  assert.equal(restored.tasks[2].owner, 'ALEX.CHEN');
 });
 
 test('桌面与工程双向读写，保留代码分支、索引和未跟踪文件，提交只含任务文件', async t => {
@@ -216,15 +249,22 @@ test('独立命令行同步、领取、提交和验收均写入工程，保留�
   assert.equal(project.taskHead,git('rev-parse','board/tasks'));
   assert.equal(view()[0].note,'交接前说明');
   const [task] = cli('list','--project','1');
-  const claimed = cli('take','1','--as','Codex','--version',String(task.version));
+  const claimed = cli('take','1','--as','Codex','--version',String(task.version),'--model','gpt-6.2-sol','--effort','high');
   assert.equal(view()[0].owner,'Codex');
-  const submitted = cli('submit','1','--result','回归通过','--version',String(claimed.version));
+  assert.deepEqual([claimed.model,claimed.effort],['gpt-6.2-sol','high']);
+  const reported = cli('update','1','--as','Codex','--progress','单测通过，开始回归','--version',String(claimed.version));
+  assert.equal(view()[0].progress,'单测通过，开始回归');
+  assert.equal(view()[0].note,'交接前说明');
+  assert.equal((await store.read()).events.at(-1).note,reported.progress);
+  const submitted = cli('submit','1','--result','回归通过','--version',String(reported.version));
   assert.equal(view()[0].status,'review');
+  assert.equal(view()[0].progress,'');
+  assert.deepEqual([view()[0].model,view()[0].effort],['gpt-6.2-sol','high']);
   cli('approve','1','--text','复核通过','--version',String(submitted.version));
   assert.equal(view()[0].status,'done');
   assert.equal(view()[0].note,'复核通过');
   assert.equal(cli('sync')[1].head,git('rev-parse','board/tasks'));
-  assert.equal(git('rev-list','--count','board/tasks'),'4');
+  assert.equal(git('rev-list','--count','board/tasks'),'5');
 });
 
 test('使用本地 Git bundle 在空看板重建项目，多个工程各自的 id 不会串单', async t => {

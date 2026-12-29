@@ -6,6 +6,41 @@
   const preview = $('#task-preview');
   let previewCard, showTimer;
 
+  // Appearance is a browser preference, independent of board data and backups.
+  function setupAppearance() {
+    const key = 'engineering-board:appearance';
+    const system = matchMedia('(prefers-color-scheme: dark)');
+    const choice = $('#appearance');
+    function apply() {
+      const auto = choice.value === 'system';
+      const mode = auto ? (system.matches ? 'dark' : 'light') : choice.value;
+      document.documentElement.dataset.appearance = mode;
+      const name = mode === 'dark' ? '深色' : '浅色';
+      choice.title = auto ? '外观 · 跟随系统（' + name + '）' : '外观 · ' + name;
+    }
+    function restore(value) {
+      choice.value = value === 'light' || value === 'dark' ? value : 'system';
+      apply();
+    }
+    let saved;
+    try { saved = localStorage.getItem(key); } catch { /* Storage may be disabled. */ }
+    restore(saved);
+    choice.addEventListener('change', () => {
+      apply();
+      try {
+        if (choice.value === 'system') localStorage.removeItem(key);
+        else localStorage.setItem(key, choice.value);
+      } catch {
+        A.toast('浏览器无法保存外观设置，本页仍可切换');
+      }
+    });
+    system.addEventListener('change', apply);
+    window.addEventListener('storage', e => {
+      if (e.key === key || e.key === null) restore(e.newValue);
+    });
+  }
+  setupAppearance();
+
   A.hideTaskPreview = () => {
     clearTimeout(showTimer);
     previewCard?.removeAttribute('aria-describedby');
@@ -44,6 +79,7 @@
       const t = task(card.dataset.id);
       if (!t || !card.isConnected || A.drag || panel.open || prompt.open) return A.hideTaskPreview();
       preview.innerHTML = A.taskPreview(t);
+      A.paintThemes(preview);
       preview.hidden = false;
       preview.scrollTop = 0;
       positionPreview(card);
@@ -81,9 +117,24 @@
     A.selection = null;
     redraw(source, '[data-do=batch-start]');
   }
+  function toggleLane(status) {
+    const refocus = document.activeElement.matches('.lane :focus-visible');
+    A.expandedLane = A.expandedLane === status ? '' : status;
+    A.results();
+    const header = $('.lane.' + status + ' header');
+    header?.scrollIntoView({block:'nearest'});
+    if (refocus && header) $('.lane-toggle',header).focus({preventScroll:true});
+  }
+  $('#main').addEventListener('dblclick', e => {
+    const lane = e.target.closest('.kanban .lane');
+    if (!lane || e.target.closest('button') || A.drag || e.button !== 0) return;
+    e.preventDefault();
+    toggleLane(lane.dataset.drop);
+  });
 
   function navigate(view) {
     A.selection = null;
+    A.expandedLane = '';
     A.view = view;
     A.showArchivedProjects = false;
     A.render();
@@ -91,6 +142,7 @@
   }
   function selectProject(pid) {
     A.selection = null;
+    A.expandedLane = '';
     A.pid = Number(pid);
     A.filter = A.cleanFilter();
     A.gitQuery = A.logQuery = '';
@@ -148,8 +200,10 @@
         return redraw(el, '[data-do=archive-filter]');
       case 'mode':
         A.mode = d.mode;
+        A.expandedLane = '';
         A.filter.status = '';
         return redraw(el, '.segments [aria-pressed=true]');
+      case 'toggle-lane': return toggleLane(el.closest('.lane').dataset.drop);
       case 'sort': {
         const left = el.closest('.scroll').scrollLeft;
         A.sort = d.by;
@@ -161,6 +215,7 @@
       case 'batch-start': A.selection = new Map(); A.render(); $('#select-all')?.focus(); break;
       case 'batch-end': return endSelection(el);
       case 'batch': return A.view === 'projects' ? A.manageProjects(d.op) : A.manageTasks(d.op);
+      case 'stop-batch-review': return A.stopBatchReview(d.batchId);
       case 'task': {
         A.hideTaskPreview();
         const id = Number(d.id);
@@ -288,6 +343,7 @@
     }
     if (e.key === 'Escape') {
       if (A.selection) endSelection(e.target);
+      else if (A.expandedLane && !A.drag) toggleLane(A.expandedLane);
       return A.hideTaskPreview();
     }
     if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
@@ -310,7 +366,11 @@
         });
       } else {
         A.refreshGit();
-        setInterval(A.poll, 4500);
+        const poll = async () => {
+          await A.poll();
+          setTimeout(poll, Object.keys(A.runs).length ? 1200 : 4500);
+        };
+        setTimeout(poll, 4500);
         setInterval(() => { if (!document.hidden && !A.drag) A.refreshGit(); }, 30000);
         document.addEventListener('visibilitychange', () => {
           if (document.hidden) return;

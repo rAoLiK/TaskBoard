@@ -37,12 +37,14 @@ test('迁移包按文件清单打包，默认排除连接设置、运行令牌�
   await writeFile(join(store.dir,'connections.json'),JSON.stringify([{name:'server',target:'example.invalid'}]));
   await writeFile(join(store.dir,'.service.json'),'private');
   await writeFile(join(store.dir,'git-cache.json'),'private');
+  await writeFile(join(store.dir,'agent-models.json'),'private');
   const response = await api('portable');
   assert.equal(response.status,200);
   const files = unzip(Buffer.from(await response.arrayBuffer()));
   assert.equal(files.size,SOURCES.length+1);
   for (const f of SOURCES) assert.ok(files.has('工程看板/'+f),f);
   assert.ok(!files.has('工程看板/data/connections.json'));
+  assert.ok(!files.has('工程看板/data/agent-models.json'));
   assert.equal(JSON.parse(files.get('工程看板/data/board.json')).tasks[0].title,'迁移检查');
   const file=join(parent,'example.zip');
   await cli('pack',file,'--connections');
@@ -92,6 +94,30 @@ test('仅允许同源 JSON 写入，私有数据不作为网页文件公开', as
   const stale = await api('action',{type:'task.edit',id:1,version:0,data:{status:'doing'}});
   assert.equal(stale.status,409);
 });
+test('人工账号不能通过单项或批量操作分配为 AI，命令行领取和留言按人工记录', async t=>{
+  const {store,api,cli}=await fixture(t);
+  await cli('project','联调');
+  await writeFile(join(store.dir,'human-owners.json'),'["alex.chen"]');
+  await cli('add','--project','联调','--title','复核任务');
+  const data = {role:'ai',owner:' Alex.Chen '};
+  for (const action of [
+    {type:'task.edit',id:1,version:1,data},
+    {type:'task.batch',items:[{id:1,version:1}],op:'edit',data},
+    {type:'task.add',projectId:1,data:{...data,title:'测试'}}
+  ]) {
+    const response = await api('action',action);
+    assert.equal(response.status,400);
+    assert.match((await response.json()).error,/人工账号/);
+  }
+  await cli('take','1','--as','alex.chen','--version','1');
+  await cli('note','1','--as','alex.chen','--text','人工复核');
+  const current=await store.read();
+  assert.equal(current.tasks[0].role,'human');
+  assert.equal(current.tasks[0].owner,'alex.chen');
+  assert.ok(current.events.slice(-2).every(e=>e.actor==='人工 · alex.chen'));
+  assert.equal((await api('run/plan',{id:1,version:3,projectVersion:1})).status,400);
+});
+
 test('HTTP 和命令行共同领取、分派及回填，恢复前保留历史', async t=>{
   const {cli,api,store,parent}=await fixture(t);
   await cli('project','联调');

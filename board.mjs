@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import core from './web/model.js';
 import text from './web/handoff.js';
 import { Store, decode } from './lib/store.mjs';
-import { syncTasks, linkProject } from './lib/task-sync.mjs';
+import { syncTasks, linkProject, guideTemplate, scheduleEntryUpgrade } from './lib/task-sync.mjs';
 import { localPath, portablePath } from './lib/git.mjs';
 import { inspectOne, comparison, profiles, configure, discover } from './lib/connections.mjs';
 import { serviceCommand } from './lib/service.mjs';
@@ -19,15 +19,17 @@ const HELP = [
   'projects                            列出项目',
   'link --project 名称 [--init]          接入已有任务，--init 新建本地任务分支',
   'sync [--project 名称]                汇总工程任务',
+  'guide                               查看工程任务维护规范',
+  'upgrade-guide --project 名称 --branch 分支   一次性更新指定分支的原版入口',
   'project <名称> [--host 连接名] [--path 目录] [--base main]',
   'connections | connect <连接名> --target SSH别名 [--fallback 备用别名]',
   'discover --host 连接名 [--path 服务器目录]',
   'list [--project 名称或编号] [--status todo] [--role ai] [--branch 分支]',
   'show <编号>                          查看任务与协作记录',
   'add --project 名称 --title 标题 [--branch 分支] [--check 验收项]',
-  'take <编号> [--as Codex] [--version 版本]',
+  'take <编号> [--as Codex] [--model 模型ID] [--effort high] [--version 版本]',
   'note <编号> --text 内容',
-  'update <编号> [--status doing] [--blocked 原因 | --unblock]',
+  'update <编号> [--status doing] [--progress 实际进展] [--blocked 原因 | --unblock]',
   'submit <编号> --result 交付结果 [--commit 提交号] [--artifacts 路径]',
   'approve <编号> [--text 说明] | return <编号> --text 原因',
   'archive <编号> | unarchive <编号>',
@@ -43,7 +45,7 @@ const HELP = [
 const booleans = ['help','yes','json','archived','unblock','clear-branches','connections','init'];
 const repeated = ['branch','check','commit','pass'];
 const strings = ['port','path','host','target','fallback','base','guide','as','version','project','role','owner','title',
-  'priority','description','due','status','blocked','text','result','artifacts'];
+  'priority','description','due','status','blocked','text','progress','result','artifacts','model','effort'];
 const options = Object.fromEntries([...booleans, ...strings, ...repeated].map(name => [name,
   { type: booleans.includes(name) ? 'boolean' : 'string', multiple: repeated.includes(name) }]));
 
@@ -55,7 +57,7 @@ function projectFor(state, value) {
 
 function form(v, old) {
   const data = {};
-  for (const key of ['role','owner','title','priority','description','due','status','blocked','result','artifacts']) {
+  for (const key of ['role','owner','model','effort','title','priority','description','due','status','blocked','progress','result','artifacts']) {
     if (v[key] !== undefined) data[key] = v[key];
   }
   if (v.unblock) data.blocked = '';
@@ -86,6 +88,24 @@ async function main() {
   let state = await store.read();
   const id = Number(value?.replace(/^#/, ''));
   const byId = p => state.projects.find(row => row.id === p);
+  if (cmd === 'guide') {
+    const text = await guideTemplate();
+    emit({text},text);
+    return;
+  }
+  if (cmd === 'upgrade-guide') {
+    const p = projectFor(state,v.project);
+    const deferred = await scheduleEntryUpgrade(store,p.id,v.branch);
+    if (deferred) {
+      emit({deferred},p.name+' · 已登记，恢复时更新入口');
+      return;
+    }
+    const {sources} = await syncTasks(store,p.id);
+    const row = sources[p.id];
+    ensure(row?.guide && !row.guideError,row?.error || row?.guideError || '工程有变更，请刷新重试');
+    emit(row,p.name+' · 已同步规范和入口');
+    return;
+  }
   if (cmd === 'link') {
     const p = projectFor(state, v.project);
     state = await linkProject(store, p.id, { init: v.init, version: p.version });
@@ -100,10 +120,12 @@ async function main() {
     const entries = Object.entries(sync.sources);
     for (const [k, source] of entries) {
       if (source.error) console.error(byId(Number(k)).name + ' · 使用缓存 · ' + source.error);
+      if (source.guideError) console.error(byId(Number(k)).name + ' · 规范同步失败 · ' + source.guideError);
+      if (source.warning) console.error(byId(Number(k)).name + ' · ' + source.warning);
     }
     if (cmd === 'sync') {
       emit(sync.sources, entries.map(([k, s]) => [byId(Number(k)).name, s.head?.slice(0, 10), s.error || s.count + ' 项'].join('\t')).join('\n'));
-      if (entries.some(([,s]) => s.error)) process.exitCode = 1;
+      if (entries.some(([,s]) => s.error || s.guideError)) process.exitCode = 1;
       return;
     }
   }
@@ -131,7 +153,8 @@ async function main() {
     const p = byId(t.projectId);
     const repo = await inspectOne(store, p).catch(error => ({ kind: 'error', message: error.message }));
     const events = state.events.filter(e => e.taskId === t.id);
-    emit({ task: t, project: p, events, repo }, text.details(state, t, { repo }) + '\n任务版本　' + t.version);
+    const settings = core.settingsFor(p, t.branches[0], repo);
+    emit({ task: t, project: p, events, repo, settings }, text.details(state, t, { repo }) + '\n任务版本　' + t.version);
     return;
   }
   if (cmd === 'branches' || cmd === 'compare') {
@@ -157,7 +180,10 @@ async function main() {
     emit({ path: resolve(value) }, resolve(value));
     return;
   }
-  const human = ['approve','return','restore','project'].includes(cmd) || v.role === 'human' && cmd === 'take';
+  const humans = await store.humanOwners();
+  const isHuman = name => humans.has(name?.trim().toLowerCase());
+  const human = ['approve','return','restore','project'].includes(cmd) || isHuman(v.as)
+    || cmd === 'take' && (v.role === 'human' || !v.as && isHuman(v.owner));
   const actor = (human ? '人工' : 'AI') + (v.as ? ' · ' + v.as : '');
   let action;
   if (cmd === 'restore') {
@@ -175,7 +201,7 @@ async function main() {
     if (cmd === 'archive' || cmd === 'unarchive') ensure(t.archived === (cmd === 'unarchive'), '该任务已是目标状态');
     const data = form(v, t);
     if (cmd === 'take') {
-      data.role = v.role || 'ai';
+      data.role = v.role || (isHuman(v.owner ?? v.as) ? 'human' : 'ai');
       data.owner = v.owner ?? v.as ?? (human ? '' : 'Codex');
     }
     action = { type: 'task.' + types[cmd], id, version: v.version ? Number(v.version) : t.version, data };

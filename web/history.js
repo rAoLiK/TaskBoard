@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const colors = ['var(--link)', '#00836d', '#8154a5', '#b5681c', '#ae476f', '#517a32', '#5063ad', '#087f97'];
+  const colors = Array.from({ length: 8 }, (_, i) => `var(--graph-${i})`);
 
   // Each open edge waits for its own parent. Converging lanes stay separate
   // until that actual commit, even if other branches interleave for many rows.
@@ -74,13 +74,13 @@
       if (more || i < rows.length - 1) for (const edge of edges) {
         const a = x(edge.from), b = x(edge.to);
         const d = a === b ? `v${height}` : `C${a} ${y + 32} ${b} ${y + 28} ${b} ${y + height}`;
-        if (Math.abs(edge.to - edge.from) > 1) paths.push(`<path stroke="white" stroke-width="5.5" d="M${a} ${y}${d}"/>`);
+        if (Math.abs(edge.to - edge.from) > 1) paths.push(`<path stroke="var(--surface)" stroke-width="5.5" d="M${a} ${y}${d}"/>`);
         paths.push(`<path stroke="${colors[edge.color]}" d="M${a} ${y}${d}"/>`);
       }
       const merge = commits[i].parents.length > 1;
       dots.push(`<g transform="translate(${x(lane)} ${y})" fill="${colors[color]}">
-        ${merge ? `<circle r="6.5" fill="white" stroke="${colors[color]}" stroke-width="2.5"/><circle r="2.5"/>` :
-          '<circle r="5.5" stroke="white" stroke-width="2"/>'}</g>`);
+        ${merge ? `<circle r="6.5" fill="var(--surface)" stroke="${colors[color]}" stroke-width="2.5"/><circle r="2.5"/>` :
+          '<circle r="5.5" stroke="var(--surface)" stroke-width="2"/>'}</g>`);
     });
     container.style.setProperty('--graph-width', pixels + 'px');
     return `<svg class="history-graph" aria-hidden="true" width="${pixels}" height="${rows.length * height}">

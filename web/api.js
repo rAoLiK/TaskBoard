@@ -9,6 +9,9 @@
   const option = (value, label, selected) => `<option value="${h(value)}"${String(value) === String(selected) ? ' selected' : ''}>${h(label)}</option>`;
   const options = (obj, selected) => Object.entries(obj).map(([v, name]) => option(v, name, selected)).join('');
   const optList = (arr, selected) => arr.map(name => option(name, name, selected)).join('');
+  // Give long selected values their own line box, independent of the wrapping menu.
+  const selectFace = 'HTMLSelectedContentElement' in window
+    ? '<button type="button"><selectedcontent></selectedcontent></button>' : '';
   const zero = n => String(n).padStart(2, '0');
   const today = (now = new Date()) => [now.getFullYear(), zero(now.getMonth() + 1), zero(now.getDate())].join('-');
   function date(value, mode = 'short') {
@@ -25,8 +28,8 @@
   const key = 'engineering-board:offline:v1';
   const cleanFilter = () => ({ q: '', branch: '', role: '', priority: '', blocked: false, archived: false, status: '' });
   const A = window.Board = {
-    C, $, $$, h, option, options, optList, date, today, offline, cleanFilter,
-    state: C.blank(), repos: {}, sources: {}, profiles: [], info: {}, view: 'board', mode: 'status',
+    C, $, $$, h, option, options, optList, selectFace, date, today, offline, cleanFilter,
+    state: C.blank(), repos: {}, sources: {}, profiles: [], runs: {}, info: {}, view: 'board', mode: 'status', expandedLane: '',
     pid: 0, filter: cleanFilter(), selection: null, showArchivedProjects: false, gitQuery: '', remoteRefs: false, logQuery: '', logKind: '',
     sort: 'priority', syncing: false, online: true, drag: null, connected: '', gitError: '',
     activeProjects: () => A.state.projects.filter(p => !p.archived),
@@ -40,6 +43,15 @@
     },
     branch: (id, name) => A.repo(id)?.branches?.find(b => b.name === name),
     storage: key
+  };
+
+  A.ownerNames = (projects, archived = false) => {
+    const groups = { ai: new Set(), human: new Set() };
+    const scope = new Set(projects);
+    for (const t of A.state.tasks) {
+      if (t.owner && t.archived === archived && scope.has(t.projectId)) groups[t.role]?.add(t.owner);
+    }
+    return groups;
   };
 
   let toastTimer;
@@ -138,8 +150,11 @@
   A.load = async () => {
     if (offline) A.state = readFileState();
     else {
-      const { state, token: fresh, profiles, ...info } = await request('state');
-      if (state.revision >= A.state.revision || !token || token !== fresh) A.state = state;
+      const { state, token: fresh, profiles, runs, ...info } = await request('state');
+      if (state.revision >= A.state.revision || !token || token !== fresh) {
+        A.state = state;
+        A.runs = runs || {};
+      }
       A.profiles = profiles;
       token = fresh;
       A.info = info;
@@ -221,22 +236,34 @@
       }
     }
   };
+  A.runLabel = run => {
+    const agent = run.mode === 'acceptance' ? 'AI 验收 · ' + run.agent : run.agent;
+    if (run.queued) return agent + ' · ' + run.stage;
+    const seconds = Math.max(0, Math.floor((Date.now() - run.started) / 1000));
+    const elapsed = seconds < 60 ? seconds + ' 秒' : Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒';
+    return [agent, run.stage, run.steps ? run.steps + ' 步' : '', elapsed].filter(Boolean).join(' · ');
+  };
   A.poll = async () => {
     if (offline || document.hidden || A.drag) return;
+    for (const group of $$('dialog[open] .ai-fields:not([hidden])')) group.dispatchEvent(new Event('checkmodels'));
     try {
-      const { revision } = await request('revision', null, 6000);
+      const { revision, runs = {} } = await request('revision', null, 6000);
       if (revision !== A.state.revision || !A.online) {
         const old = A.state.projects;
         await A.load();
         A.refreshView();
         if (JSON.stringify(old) !== JSON.stringify(A.state.projects)) A.refreshGit(true);
-        A.markStale?.();
+      } else {
+        const changed = Object.keys(A.runs).join() !== Object.keys(runs).join();
+        A.runs = runs;
+        if (changed) A.refreshView();
       }
+      A.markStale?.();
       A.online = true;
     } catch (error) {
       A.online = false;
       if (error.status === 403) {
-        try { await A.load(); A.refreshView(); A.refreshGit(); } catch {}
+        try { await A.load(); A.refreshView(); A.markStale?.(); A.refreshGit(); } catch {}
       }
     }
     A.syncLabel();

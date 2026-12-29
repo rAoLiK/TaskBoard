@@ -13,12 +13,15 @@
     const ref = repo?.branches?.find(b => b.name === branch);
     const worktree = ref?.worktree;
     const tree = repo?.worktrees?.find(w => w.branch === branch && branch);
+    const settings = core.settingsFor(p, branch, repo);
     const lines = [
       '# 任务 ' + core.code(task.id) + '  ' + task.title,
       '', '项目　' + p.name,
       '状态　' + core.STATUS[task.status] + ' / ' + task.priority + ' / ' + core.owner(task)
     ];
     const add = (title, text) => { if (text) lines.push('', '## ' + title, '', text); };
+    if (task.model) lines.push('模型　' + task.model);
+    if (task.effort) lines.push('思考等级　' + task.effort);
     if (p.host) lines.push('SSH 连接　' + p.host + (options.target ? '（' + options.target + '）' : ''));
     if (p.path) lines.push('项目目录　' + (repo?.root || p.path));
     if (p.taskHead) lines.push('工程任务　board/tasks:tasks.jsonl　id=' + task.repoId + '　上次读取 ' + p.taskHead.slice(0, 10));
@@ -31,11 +34,14 @@
       else if (branch && !worktree) lines.push('目标尚无独立工作树，请先确认工作目录。');
       lines.push('主工作树　' + (repo.head || '分离 HEAD') + '  ' + repo.oid.slice(0, 10)
         + '，工作区有 ' + repo.dirty + ' 项变更');
-      if (repo.base) lines.push('比较基线　' + repo.base);
-    } else if (p.base) lines.push('比较基线　' + p.base);
+    }
+    if (settings.missingBase) lines.push('配置的基线 ' + settings.missingBase + ' 不存在，已回退。');
+    if (settings.base) lines.push('比较基线　' + settings.base);
     if (task.due) lines.push('截止日期　' + task.due);
     add('阻塞原因', task.blocked);
-    add('项目协作约定', p.guide);
+    add('执行进度', task.progress);
+    add('项目协作约定', settings.guide);
+    add('验证命令', settings.verify);
     add('任务说明', task.description);
     add('验收项', task.checks.map(item => '- [' + (item.done ? 'x' : ' ') + '] ' + item.text).join('\n'));
     add('交付结果', task.result);
@@ -46,8 +52,11 @@
       + (e.note && e.note !== task.result ? '\n  ' + e.note.replaceAll('\n', '\n  ') : '')).join('\n'));
     if (options.inProject && p.taskHead) {
       add('工程内交接', [
+        '先读 git show refs/board/guide:TASKS.md 查看当前维护规范。若读取失败，请在看板刷新工程，不要猜测字段。',
         '先执行 git show board/tasks:tasks.jsonl，核对工程任务 id=' + task.repoId + '、目标分支及工作树。以工程最新记录为准。',
-        '按 AGENTS.md 更新该行。开始时记录 doing 与负责人，遇阻填写 blocked，交付时填写 review、result 和实际 commits。',
+        '优先级单独填写 "priority":"' + task.priority + '"，标题不要加 [P0] 等前缀。保留工程 id、开发分支顺序和已有模型设置。',
+        '按 AGENTS.md 更新该行。开始时记录 doing 和 role=ai，owner 填实际 AI 工具名，无法确认时留空。遇阻填写 blocked，交付时填写 review、result 和实际 commits。',
+        '独立会话在认领、关键改动、验证开始和结果变化时分别提交 progress，填写真实进度，保留 note。交付时移除 progress。不要接管其他会话已认领的任务。',
         '保留他人改动，只在本地提交任务，等待人工验收。禁止推送。'
       ].join('\n'));
     }
@@ -60,10 +69,19 @@
       if (options.dataDir && !options.defaultData) {
         commands.push('请将 BOARD_DATA 环境变量设为 ' + options.dataDir + '。');
       }
-      commands.push('先核对任务版本、目标分支和已有改动。保留他人工作，遇到阻塞请在看板说明。');
+      commands.push('先读取 ' + options.cli.replace(/board\.mjs$/,'AGENTS.md') + ' 中的最新看板约定。');
+      commands.push('核对任务版本、目标分支和已有改动。保留他人工作，遇到阻塞请在看板说明。');
+      if (core.executionState(task,state.events) === 'returned') {
+        commands.push('本任务已退回。仅在用户指定你接手后，先用 update --progress 回报当前步骤，不要再次 take。');
+      }
       commands.push('', prefix + ' show ' + task.id);
       if (task.status === 'todo' && !task.blocked) commands.push(prefix + ' take ' + task.id + agent + ' --version ' + task.version);
-      commands.push(prefix + ' note ' + task.id + agent + ' --text ' + shellQuote('进展或需要确认的问题'));
+      if (['todo','doing'].includes(task.status)) {
+        commands.push('仅限自己已认领的 AI 任务。在关键改动、验证开始和结果变化时分别回报，使用刚读取的最新版本。');
+        const version = task.version + (task.status === 'todo' && !task.blocked ? 1 : 0);
+        commands.push(prefix + ' update ' + task.id + agent + ' --progress ' + shellQuote('已完成的改动、实际验证结果和当前步骤') + ' --version ' + version);
+      }
+      commands.push(prefix + ' note ' + task.id + agent + ' --text ' + shellQuote('需要确认的问题'));
       if (task.status !== 'done') {
         commands.push(prefix + ' submit ' + task.id + agent + ' --result ' + shellQuote('改动、验证命令、结果及剩余风险'));
       }
