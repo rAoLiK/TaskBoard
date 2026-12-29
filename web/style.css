@@ -371,7 +371,17 @@ main.frame { padding-top: 22px; padding-bottom: 50px; }
   min-width: 0; padding: 0 5px; font-weight: 600; border-radius: 2px;
   background: color-mix(in srgb, currentColor var(--label-tint), transparent);
 }
-.card-head .priority { margin-left: auto; }
+.task-mark {
+  flex: none; width: 16px; height: 16px; margin-left: auto; pointer-events: none;
+  fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+  color: var(--muted);
+}
+.task-mark:is([data-state=doing],[data-state=claimed],[data-state=executing],[data-state=inspecting],[data-state=saving]) { color: var(--link); }
+.task-mark:is([data-state=review],[data-state=queued],[data-state=returned],[data-state=paused],
+  [data-state=uncertain],[data-state=unknown],[data-state=stopping]) { color: var(--warning); }
+.task-mark[data-state=blocked] { color: var(--danger); }
+.task-mark[data-state=done] { color: var(--success); }
+.compact .card-head, .task-card[aria-pressed] .card-head { gap: 7px; }
 .card-title { font-weight: 600; font-size: 16px; text-wrap: balance; }
 .preview-summary .branch-name { white-space: pre-line; }
 .task-card :is(.card-project, .card-title) {
@@ -436,7 +446,8 @@ main.frame { padding-top: 22px; padding-bottom: 50px; }
 .task-card.dragging { opacity: .5; }
 .drop, td.drop { outline: 2px solid var(--focus); outline-offset: -2px; background: light-dark(#e4f3f8, var(--selected)); }
 .matrix-tools { width: fit-content; margin-bottom: 12px; }
-.matrix th[scope=row] { width: 19%; background: var(--canvas); vertical-align: top; padding-top: 16px; white-space: normal; }
+.matrix thead th:first-child { width: 19%; }
+.matrix th[scope=row] { background: var(--canvas); vertical-align: top; padding-top: 16px; white-space: normal; overflow-wrap: anywhere; }
 .matrix th[scope=row] > * { display: block; margin-bottom: 8px; }
 .matrix th[scope=row] button.link { color: var(--link); }
 .matrix th[scope=row] .small { font-weight: 400; }
@@ -481,12 +492,13 @@ tbody tr:hover, button.history-row:not(:disabled):hover { background-color: var(
 .task-table { --id-width: 80px; min-width: 960px; }
 .task-table:has([aria-pressed]) { --id-width: 103px; }
 .task-table th:first-child { width: var(--id-width); }
-.task-table th:nth-child(2) { width: 12%; }
+.task-table th:nth-child(2) { width: max(12%,124px); }
 .task-table th:nth-child(4) { width: 18%; }
 .task-table th:nth-child(5) { width: 93px; }
 .task-table th:nth-child(6) { width: 12%; }
 .task-table th:nth-child(7) { width: 118px; }
-.task-table th:nth-child(8), .task-table th:nth-child(9) { width: 86px; }
+.task-table th:nth-child(8) { width: 104px; }
+.task-table th:nth-child(9) { width: 86px; }
 .task-table td { overflow-wrap: anywhere; }
 .task-name .link { text-wrap: balance; }
 .table-status { --inset: 8px; --arrow-inset: 8px; min-height: 0; font-size: 13px; padding-block: 4px; width: 88px; }
@@ -505,7 +517,7 @@ tbody tr:hover, button.history-row:not(:disabled):hover { background-color: var(
 .commit-cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .commit-cell .mono { margin-right: 6px; color: var(--muted); }
 .project-table { min-width: 930px; }
-.project-table td { overflow-wrap: anywhere; }
+.project-table td, .connections td { overflow-wrap: anywhere; }
 .project-table [data-project-row] { cursor: pointer; }
 .project-table tr.selected, button.history-row[aria-current=true], button.history-row[aria-current=true]:hover { background: var(--selected); }
 .project-choice { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; }
@@ -590,7 +602,8 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
 #scope-context { margin: 5px 0 15px; }
 .settings-preview { border-top: 1px solid var(--line); padding-top: 11px; }
 .settings-preview summary { cursor: pointer; color: var(--link); overflow-wrap: anywhere; }
-.settings-preview summary span { margin-left: 14px; }
+.settings-preview summary > span { margin-left: 14px; }
+.settings-preview[open] .summary-base { display: none; }
 .settings-preview .props { margin: 12px 0 2px; font-size: 13px; }
 .run-plan + .settings-preview { margin-bottom: 14px; }
 .dialog-body .settings-preview + .dirty { margin: 8px 0; }
@@ -632,6 +645,8 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
 .props { display: grid; grid-template-columns: 84px minmax(0,1fr); row-gap: 9px; }
 .props dt { color: var(--muted); }
 .props dd { overflow-wrap: anywhere; }
+.counts, .commit-meta, div.compare-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 14px; }
+.counts span, div.compare-summary > span { white-space: nowrap; }
 .run-plan { margin-bottom: 16px; }
 #question .inline-check { gap: 8px; }
 #review-settings, #review-plan .inline-check { margin-bottom: 12px; }
@@ -655,7 +670,7 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
 .files td, .commit-list td { padding: 8px; }
 .files td:first-child { width: 72px; }
 .commit-list td:first-child, .commit-list td:last-child { width: 92px; }
-.compare-summary { padding: 12px; background: var(--pale); }
+div.compare-summary { padding: 12px; background: var(--pale); }
 .target-tree { margin-bottom: 12px; font-size: 13px; overflow-wrap: anywhere; color: var(--muted); }
 .target-tree .mono { min-width: 140px; flex: 1 1 45%; }
 .target-tree .spacer { flex: 0 0 0; }
@@ -685,7 +700,8 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
   .task-table th:nth-child(4) { width: 16%; }
   .task-table th:nth-child(5) { width: 80px; }
   .task-table th:nth-child(7) { width: 108px; }
-  .task-table th:nth-child(8), .task-table th:nth-child(9) { width: 76px; }
+  .task-table th:nth-child(8) { width: 96px; }
+  .task-table th:nth-child(9) { width: 76px; }
 }
 /* Keep the branch in view as its table scrolls, including when tabbing to actions. */
 @media screen and (max-width: 1088px) {
@@ -721,6 +737,17 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
   .project-table:has([data-project-row]) { min-width: 0; table-layout: fixed; }
   .project-table:has([data-project-row]) :is(th,td):not(:first-child,:last-child) { display: none; }
   .project-table:has([data-project-row]) :is(th,td):last-child { width: 108px; padding-left: 6px; }
+  /* Keep each project's details and actions together without horizontal scrolling. */
+  .settings-table, .settings-table tbody, .settings-table td { display: block; min-width: 0; max-width: none; }
+  .settings-table { border-top: 2px solid var(--table-rule); }
+  .settings-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .settings-table tr { display: block; border-bottom: 1px solid var(--rule); padding: 12px 0; }
+  .settings-table td { padding: 3px 0; border: 0; }
+  .settings-table td:first-child { font-weight: 600; margin-bottom: 3px; }
+  .settings-table td[data-label] { position: relative; padding-left: 94px; }
+  .settings-table td[data-label]::before { content: attr(data-label); position: absolute; left: 0; color: var(--muted); font-size: 13px; }
+  .settings-table td:last-child { padding-top: 6px; text-align: right; }
+  .settings-table td .link { min-height: 28px; }
   .actions .segments { margin-right: auto; }
   .filters { margin-bottom: 16px; }
   .filters .search { width: 100%; }
@@ -761,12 +788,23 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
   .lane { min-height: 0; }
   .filters select, .filters .branch-filter { min-width: 31%; }
   .filters .branch-filter { flex-basis: 100%; }
+  .filters:has(#status-filter) select { flex: 1 1 40%; }
   .filter-tools { gap: 12px; }
   .dialog-body .form-grid.two, #question .form-grid.ai-fields { grid-template-columns: 1fr; }
   .dialog-body .batch-fields .inline-check { min-height: 0; margin: 0; }
   .dialog-head [data-copied] { display: none; }
   .dialog-foot { font-size: 13px; }
   .dialog-foot button:not(.link) { padding-inline: 9px; min-width: 4.5em; }
+  .target-tree .mono { flex-basis: 100%; }
+  .target-tree .spacer { display: none; }
+  .target-tree .link { margin-left: auto; }
+  .commit-list, .commit-list tbody { display: block; }
+  .commit-list tr { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 4px; padding-block: 10px; border-bottom: 1px solid var(--rule); }
+  .commit-list tr td { padding: 0; border: 0; }
+  .commit-list td:first-child, .commit-list td:last-child { width: auto; }
+  .commit-list td:nth-child(2) { grid-row: 2; grid-column: 1 / -1; }
+  .commit-list .link { min-height: 28px; }
+  .commit-meta { margin-top: 3px; }
   #toast { inset: auto 14px 14px; }
 }
 @media (max-width: 460px) {
@@ -793,7 +831,6 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
   .color-field { flex-basis: auto; }
   .color-row > label:first-child { margin-bottom: 0; }
   #project-default .color-row { margin-bottom: 15px; }
-  .filters:has(#status-filter) select { flex-basis: 40%; }
   .dialog-body select, .dialog-body input[role=combobox] { --inset: 8px; --arrow-inset: 8px; }
   .task-dialog .dialog-head { flex-wrap: nowrap; }
   .task-dialog .dialog-head .spacer { display: none; }

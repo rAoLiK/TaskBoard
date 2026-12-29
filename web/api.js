@@ -262,6 +262,7 @@
       A.online = true;
     } catch (error) {
       A.online = false;
+      A.refreshRunMarks();
       if (error.status === 403) {
         try { await A.load(); A.refreshView(); A.markStale?.(); A.refreshGit(); } catch {}
       }

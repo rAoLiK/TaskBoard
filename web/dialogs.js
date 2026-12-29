@@ -374,14 +374,14 @@
 
   // Only surface a verdict for the latest delivery. Later edits or another
   // submission leave the old verdict in the history rather than in the form.
-  function acceptanceResult(events) {
-    const event = events.find(e => e.kind !== 'task.note' || e.actor.startsWith('AI 验收 · '));
-    if (!event?.actor.startsWith('AI 验收 · ') || !['task.approve','task.return','task.note'].includes(event.kind)) return '';
-    const [title, ...lines] = event.note.split('\n');
+  function acceptanceResult(id) {
+    const event = A.lastTaskAction(id);
+    const result = A.reviewResult(event);
+    if (!result) return '';
     return `<section class="task-progress acceptance-result" role="status">
-      <div class="row"><strong>${h(title)}</strong><span>${h(event.actor.slice('AI 验收 · '.length))}</span>
+      <div class="row"><strong>${h(result.title)}</strong><span>${h(result.agent)}</span>
         <time class="subtle" datetime="${h(event.time)}">${date(event.time,'full')}</time></div>
-      <div class="note">${h(lines.join('\n'))}</div>
+      <div class="note">${h(result.evidence)}</div>
     </section>`;
   }
 
@@ -403,7 +403,7 @@
       A.pid && r?.head ? [r.head] : [];
     const role = t?.role || 'none';
     const run = t && A.runs[t.id];
-    const verdict = t && !run && !defaults.draft ? acceptanceResult(events) : '';
+    const verdict = t && !run && !defaults.draft ? acceptanceResult(t.id) : '';
     const locked = !!run || t?.archived || p.archived || (A.offline && !!p.taskHead);
     const heading = t ? `<span class="id">${C.code(t.id)}</span>　<span ${A.theme(pid)}>${h(p.name)}</span>${p.taskHead ? '　工程任务 ' + t.repoId : ''}${t.archived || p.archived ? '　已归档' : ''}` : '新建任务';
     const checks = t?.checks || [];
@@ -519,6 +519,7 @@
       t.status !== 'review' || val('status') !== 'review';
   }
   A.markStale = () => {
+    A.refreshRunMarks();
     for (const el of $$('[data-run]')) {
       const run = A.runs[el.dataset.run];
       if (run) {
@@ -559,7 +560,7 @@
       return;
     }
     const progress = $('#task-progress');
-    const html = A.taskProgress(latest);
+    const html = A.taskProgress(latest,{stale});
     if (progress.innerHTML !== html) progress.innerHTML = html;
     refreshExecution();
     const verdict = $('.acceptance-result',panel);
@@ -570,30 +571,33 @@
   function settingsPreview(settings) {
     const {base, missingBase, guide, verify, scope} = settings;
     return `<details class="settings-preview">
-      <summary>生效配置<span class="subtle">${scopeNames[scope]}${base ? ' · 基线 ' + h(base) : ''}</span></summary>
+      <summary>生效配置<span class="subtle">${scopeNames[scope]}${base ? `<span class="summary-base"> · 基线 ${h(base)}</span>` : ''}</span></summary>
       <dl class="props">
         <dt>比较基线</dt><dd class="mono">${h(base || '自动')}</dd>
         <dt>协作约定</dt><dd class="note">${h(guide || '—')}</dd>
         <dt>验证命令</dt><dd class="note mono">${h(verify || '—')}</dd>
       </dl></details>${missingBase ? `<p class="dirty small split">基线 ${h(missingBase)} 不存在，暂用 ${h(base || '自动选择')}。</p>` : ''}`;
   }
-  function planHost({ host, machine }) {
-    if (host === '本机' || !machine || host.trim().toLowerCase() === machine.trim().toLowerCase()) return host;
-    return host + '（' + machine + '）';
+  function planRevision(plan) {
+    const base = plan.mode === 'acceptance' && plan.settings?.base;
+    const same = base && base === plan.branch;
+    const revision = h(plan.branch) + (same ? '（基线）' : '') + ' · ' + h(plan.hash.slice(0,10));
+    return { revision, base:same ? '' : h(base || '') };
   }
   function runPlan(plan) {
     const acceptance = plan.mode === 'acceptance';
+    const {revision, base} = planRevision(plan);
     return `<dl class="props run-plan">
-        <dt>${acceptance ? '验收主机' : '执行工具'}</dt><dd>${acceptance ? '' : h(plan.agent) + ' · '}${h(planHost(plan))}</dd>
+        <dt>${acceptance ? '验收主机' : '执行工具'}</dt><dd>${acceptance ? '' : h(plan.agent) + ' · '}${h(A.hostLabel(plan.host,plan.machine))}</dd>
         ${plan.model ? `<dt class="plan-default">模型</dt><dd class="plan-default">${h(plan.model)}</dd>` : ''}
         ${plan.effort ? `<dt class="plan-default">思考等级</dt><dd class="plan-default">${h(effortLabel(plan.effort))}</dd>` : ''}
         <dt>工程</dt><dd>${h(plan.project)}</dd>
-        <dt>开发分支</dt><dd class="mono">${h(plan.branch)} · ${h(plan.hash.slice(0,10))}</dd>
-        ${acceptance && plan.settings?.base ? `<dt>比较基线</dt><dd class="mono">${h(plan.settings.base)}</dd>` : ''}
+        <dt>开发分支</dt><dd class="mono">${revision}</dd>
+        ${base ? `<dt>比较基线</dt><dd class="mono">${base}</dd>` : ''}
         <dt>${plan.create ? '新建工作树' : '工作树'}</dt><dd class="mono">${h(plan.cwd)}</dd>
       </dl>
       ${!acceptance && plan.settings ? settingsPreview(plan.settings) : ''}
-      <p class="subtle">${h(plan.agent)} 将使用你的模型额度，${acceptance ? '在独立会话中只读核对任务要求、验收项和工程证据。' : '可读取工程内容、修改文件和运行命令。'}${!acceptance && plan.agent === 'Pi' ? 'Pi 使用当前账号权限运行，没有独立的系统沙箱。' : ''}</p>
+      <p class="subtle">${acceptance ? '本次验收将使用你的模型额度，在独立会话中只读核对任务要求、验收项和工程证据。' : '执行将使用你的模型额度，可读取工程内容、修改文件和运行命令。'}${!acceptance && plan.agent === 'Pi' ? 'Pi 使用当前账号权限运行，没有独立的系统沙箱。' : ''}</p>
       ${plan.dirty ? `<label class="inline-check"><input name="allowDirty" type="checkbox" required>
         工作树有 ${plan.dirty} 项未提交改动，${acceptance ? '仍要验收' : '确认在此继续'}</label>` : ''}`;
   }
@@ -614,27 +618,32 @@
       !p?.path ? '未绑定工程目录' : !t.branches.length ? '未关联开发分支' : '';
     return { t, p, skip };
   }
-  function batchReviewPlan(rows,agent) {
+  function batchReviewPlan(rows) {
     const ready = rows.filter(row => row.plan);
     const skipped = rows.filter(row => !row.plan);
     const dirty = ready.filter(row => row.plan.dirty).length;
-    const detail = ({ t, p, plan, skip }) => {
-      const defaults = plan && [plan.model, plan.effort && effortLabel(plan.effort)].filter(Boolean).join(' · ');
+    const contexts = ready.map(({plan}) => {
+      const {revision, base} = planRevision(plan);
+      const defaults = [plan.model, plan.effort && effortLabel(plan.effort)].filter(Boolean).join(' · ');
+      return `<div class="subtle">${h(plan.project)} · ${h(A.hostLabel(plan.host,plan.machine))}${defaults ? `<span class="plan-default"> · ${h(defaults)}</span>` : ''}</div>
+        <div class="mono">${revision}${base ? ' · 基线 ' + base : ''}</div>
+        <div class="mono muted">${h(plan.cwd)}</div>
+        ${plan.dirty ? `<div class="small dirty">${plan.dirty} 项未提交改动</div>` : ''}`;
+    });
+    const shared = contexts.length > 1 && contexts.every(value => value === contexts[0]);
+    const detail = ({ t, p, plan, skip },index) => {
       return `<div class="batch-review-item split" data-review-task="${t.id}" data-review-state="${plan ? 'ready' : 'skipped'}">
         <div><span class="id">${C.code(t.id)}</span> <strong>${h(t.title)}</strong></div>
-        ${plan ? `<div class="subtle">${h(plan.project)} · ${h(planHost(plan))}${defaults ? `<span class="plan-default"> · ${h(defaults)}</span>` : ''}</div>
-          <div class="mono">${h(plan.branch)} · ${h(plan.hash.slice(0,10))}${plan.settings?.base ? ' · 基线 ' + h(plan.settings.base) : ''}</div>
-          <div class="mono muted">${h(plan.cwd)}</div>
-          ${plan.dirty ? `<div class="small dirty">${plan.dirty} 项未提交改动</div>` : ''}` :
-          `<div class="subtle">${h(p?.name)} · ${h(skip)}</div>`}
+        ${plan ? (shared ? '' : contexts[index]) : `<div class="subtle">${h(p?.name)} · ${h(skip)}</div>`}
       </div>`;
     };
-    return `<p data-review-ready>${ready.length} 项将验收，跳过 ${skipped.length} 项</p>
-      ${ready.length ? `<p class="subtle">${h(agent)} 将使用你的模型额度，依次开启独立只读会话，仅核对各任务的原要求和交付证据。</p>` : ''}
+    return `<p data-review-ready>${ready.length} 项将验收${skipped.length ? '，跳过 ' + skipped.length + ' 项' : ''}</p>
+      ${ready.length ? '<p class="subtle">本次验收将使用你的模型额度，依次开启独立只读会话，仅核对各任务的原要求和交付证据。</p>' : ''}
+      ${shared ? `<div class="batch-review-item split">${contexts[0]}</div>` : ''}
       ${ready.map(detail).join('')}
       ${dirty ? `<label class="inline-check"><input name="allowDirty" type="checkbox" required>
         ${dirty} 项任务的工作树有未提交改动，仍要验收</label>` : ''}
-      ${skipped.length ? `<h3>跳过 ${skipped.length} 项</h3>${skipped.map(detail).join('')}` : ''}`;
+      ${skipped.length ? `<h3>跳过原因</h3>${skipped.map(detail).join('')}` : ''}`;
   }
   // A new plan supersedes the last key for that task. Finish any request
   // from a dismissed dialog before asking for another key for the same task.
@@ -704,7 +713,7 @@
       if (!tool.isConnected) return;
       if (!current()) return prepare();
       plans = rows.map(row => row.plan).filter(Boolean);
-      info.innerHTML = batch ? batchReviewPlan(rows,agent) : plans.length ? runPlan(plans[0]) :
+      info.innerHTML = batch ? batchReviewPlan(rows) : plans.length ? runPlan(plans[0]) :
         `<p class="danger split">${h(rows[0].skip)}</p>`;
       start.disabled = !plans.length;
     }
@@ -1431,12 +1440,15 @@
     A.download('tasks-' + todayString() + '.md', T.report(A.state,rows,label),'text/markdown');
   };
   function todayString() { return A.today().replaceAll('-',''); }
+  function backupCounts({projects,tasks,events}) {
+    return `<span class="counts"><span>${projects.length} 个项目</span> <span>${tasks.length} 项任务</span> <span>${events.length} 条记录</span></span>`;
+  }
   A.openBackup = () => {
     const s = A.state;
     const source = A.offline ? '当前浏览器' : A.info.dataDir;
     open({ type: 'narrow', title: '备份与迁移', watch: false,
       body: `<dl class="props"><dt>数据位置</dt><dd class="mono">${h(source)}</dd>
-        <dt>全部数据</dt><dd>${s.projects.length} 个项目　${s.tasks.length} 项任务　${s.events.length} 条记录</dd></dl>
+        <dt>全部数据</dt><dd>${backupCounts(s)}</dd></dl>
         <h3>导出</h3>
         <div class="row">${button('export-json','完整备份 JSON','primary')}${button('report','当前任务 Markdown')}</div>
         <p class="muted">JSON 包含项目路径、任务及协作记录。SSH 连接设置、密钥和仓库文件不随备份导出。</p>
@@ -1478,7 +1490,7 @@
         C.ensure(file.size <= C.MAX_BYTES,'文件超过 32 MiB');
         const text = await file.text();
         backup = C.validate(JSON.parse(text.replace(/^\uFEFF/,'')));
-        $('#preview').textContent = backup.projects.length + ' 个项目　' + backup.tasks.length + ' 项任务　' + backup.events.length + ' 条记录';
+        $('#preview').innerHTML = backupCounts(backup);
         $('#restore').disabled = false;
         $('[data-error]',panel).hidden = true;
       } catch (error) {
@@ -1570,13 +1582,16 @@
       if (n !== generation || token !== modalNumber) return;
       const { target, base, commits, files, ahead, behind, total, added, deleted, unrelated } = result;
       const history = base.name === target.name;
-      node.innerHTML = `<div class="compare-summary">${history ? '最近提交' :
-        `领先 <b>${ahead}</b>　落后 <b>${behind}</b>　${unrelated ? '无共同祖先' : `变更 <b>${total}</b> 个文件　<span class="mono">+${added}　−${deleted}</span>`}`}</div>
-        <h3>${history ? '提交记录' : '目标分支独有提交'}${commits.length === 40 ? '（最近 40 条）' : ''}</h3>
+      const recent = commits.length === 40 ? '最近 40 条' : '';
+      const summary = history ? `<h3 class="compare-summary">${recent || '最近'}提交</h3>` :
+        `<div class="compare-summary"><span>领先 <b>${ahead}</b></span><span>落后 <b>${behind}</b></span>
+          ${unrelated ? '无共同祖先' : `<span>变更 <b>${total}</b> 个文件</span><span class="mono">+${added}　−${deleted}</span>`}</div>
+          <h3>目标分支独有提交${recent ? '（' + recent + '）' : ''}</h3>`;
+      node.innerHTML = `${summary}
         ${commits.length ? `<table class="commit-list"><tbody>${commits.map(c =>
           `<tr><td>${button('copy-value',h(c.hash.slice(0,8)),'link mono','title="复制完整提交号" data-value="' + h(c.hash) + '"')}</td>
-          <td class="split">${h(c.subject)}<div class="subtle small">${h(c.author)}　${date(c.date,'day')}</div></td>
-          <td>${commitButton(c.hash,embedded)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">无独有提交</p>'}
+          <td class="split">${h(c.subject)}<div class="subtle commit-meta"><span>${h(c.author)}</span> <span class="nowrap">${date(c.date,'day')}</span></div></td>
+          <td>${commitButton(c.hash,embedded)}</td></tr>`).join('')}</tbody></table>` : `<p class="muted">${history ? '暂无提交' : '无独有提交'}</p>`}
         ${files.length ? `<h3>相对共同祖先的变更${total > files.length ? '（前 150 项）' : ''}</h3>
         <table class="files"><tbody>${files.map(f=>`<tr><td class="mono nowrap">+${h(f.plus)}　−${h(f.minus)}</td>
           <td class="mono split">${h(f.path)}</td></tr>`).join('')}</tbody></table>` : ''}`;

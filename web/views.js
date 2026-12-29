@@ -203,7 +203,7 @@
   function due(t) {
     if (!t.due || t.status === 'done') return '';
     const late = t.due < today();
-    return `<span class="${late ? 'danger' : 'subtle'}" title="截止 ${t.due}">${late ? '逾期 ' : ''}${t.due.slice(5)}</span>`;
+    return `<span class="${late ? 'danger' : 'subtle'}" title="截止 ${t.due}">${late ? '逾期 ' : ''}<span class="nowrap">${t.due.slice(5)}</span></span>`;
   }
   function branchLabel(t, view) {
     const [first, ...others] = t.branches;
@@ -217,10 +217,74 @@
     const more = others.length ? `<span class="more">+${others.length}</span>` : '';
     return `<span class="branch-name mono" ${color}${title}><bdi>${h(first)}</bdi>${more}</span>`;
   }
+  const ring = '<circle cx="10" cy="10" r="8"/>';
+  const marks = {
+    todo: [C.STATUS.todo, ring],
+    doing: [C.STATUS.doing, ring + '<path fill="currentColor" stroke="none" d="M10 5a5 5 0 0 1 0 10Z"/>'],
+    review: [C.STATUS.review, '<path d="M1 10Q10-3 19 10Q10 23 1 10Z"/><circle cx="10" cy="10" r="2.5"/>'],
+    done: [C.STATUS.done, ring + '<path d="m6 10 2.7 2.7L14 7.3"/>'],
+    blocked: ['已阻塞', ring + '<path d="M6 10h8"/>'],
+    claimed: ['AI 已认领', ring + '<path d="M10 5.5V10l3 2"/>'],
+    executing: ['AI 执行中', ring + '<path fill="currentColor" stroke="none" d="M8 5.8v8.4l6-4.2Z"/>'],
+    queued: ['排队等待验收', '<path d="M4.5 2h11m-11 16h11M6 2v3q0 2 4 5t4 5v3M14 2v3q0 2-4 5t-4 5v3"/>'],
+    inspecting: ['AI 验收中', '<circle cx="8.5" cy="8.5" r="6.3"/><path d="m13 13 5 5"/>'],
+    stopping: ['正在停止', ring + '<rect x="7" y="7" width="6" height="6" fill="currentColor" stroke="none"/>'],
+    saving: ['正在写回结果', '<path d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4"/>'],
+    paused: ['已停止', ring + '<path d="M8 7v6m4-6v6"/>'],
+    returned: ['已退回，待修改', '<path d="M7.5 3 2 8.5 7.5 14M2 8.5h10a5.5 5.5 0 0 1 5.5 5.5v2.5"/>'],
+    uncertain: ['AI 验收待确认', ring + '<path d="M7.5 8a2.5 2.5 0 1 1 4 2Q10 11 10 12m0 2.5v.1"/>'],
+    unknown: ['执行状态待核对', ring + '<path d="M10 5.8v5M10 14v.1"/>']
+  };
+
+  function liveMark(run) {
+    if (!A.online) return 'unknown';
+    if (run.stopping) return 'stopping';
+    if (run.finishing) return 'saving';
+    if (run.queued) return 'queued';
+    return run.mode === 'acceptance' ? 'inspecting' : 'executing';
+  }
+
+  function taskMark(t) {
+    if (t.blocked) return 'blocked';
+    if (t.status === 'doing' && t.role === 'ai') {
+      const state = C.executionState(t,eventsFor(t.id));
+      // A persisted run can outlive the service that started it.
+      if (state === 'running') return 'unknown';
+      return state || (t.progress ? 'doing' : 'claimed');
+    }
+    if (t.status === 'review' || t.status === 'doing') {
+      const last = A.lastTaskAction(t.id);
+      if (t.status === 'doing' && last?.kind === 'task.return') return 'returned';
+      const verdict = A.reviewResult(last);
+      if (verdict?.title === 'AI 验收待确认') return 'uncertain';
+      if (verdict?.title === 'AI 验收已停止') return 'paused';
+    }
+    return t.status;
+  }
+
+  function markIcon(state, liveId) {
+    const [label, shape] = marks[state];
+    return `<svg class="task-mark" data-state="${state}"${liveId ? ` data-live-mark="${liveId}"` : ''}
+      role="img" aria-label="${label}" focusable="false" viewBox="0 0 20 20">${shape}</svg>`;
+  }
+
+  // A queued review can start without changing the task version or the set of runs.
+  A.refreshRunMarks = () => {
+    for (const icon of $$('[data-live-mark]')) {
+      const id = icon.dataset.liveMark;
+      const run = A.runs[id];
+      if (!run) continue;
+      const state = liveMark(run);
+      if (icon.dataset.state !== state) icon.outerHTML = markIcon(state,id);
+    }
+  };
+
   function cardSummary(t, view = 'card') {
+    const run = !t.blocked && A.runs[t.id];
     return `<span class="card-head">
         <span class="id">${C.code(t.id)}</span>
         <span class="card-project" ${theme(t.projectId)}>${h(project(t.projectId).name)}</span>
+        ${run ? markIcon(liveMark(run),t.id) : markIcon(taskMark(t))}
         ${priority(t)}
       </span>
       <span class="card-title">${h(t.title)}</span>
@@ -231,22 +295,52 @@
       draggable="${!A.selection && !t.archived && !A.runs[t.id]}">${cardSummary(t)}</button>`;
   }
 
+  // Only split the fixed first line written by acceptanceAction. Keep free-form notes intact.
+  const reviewPrefix = 'AI 验收 · ';
+  // Index once per snapshot, including tasks that appear on several branch rows.
+  let indexedEvents;
+  const taskEvents = new Map();
+  function eventsFor(id) {
+    if (indexedEvents !== A.state.events) {
+      indexedEvents = A.state.events;
+      taskEvents.clear();
+      for (const e of indexedEvents) {
+        if (!e.taskId) continue;
+        if (!taskEvents.has(e.taskId)) taskEvents.set(e.taskId,[]);
+        taskEvents.get(e.taskId).push(e);
+      }
+    }
+    return taskEvents.get(id) || [];
+  }
+  A.lastTaskAction = id => eventsFor(id).findLast(e => e.kind !== 'task.note' || e.actor.startsWith(reviewPrefix));
+  A.reviewResult = e => {
+    if (!e?.actor.startsWith(reviewPrefix)) return;
+    const [title, ...lines] = e.note.split('\n');
+    const kind = { 'AI 验收通过':'task.approve', 'AI 验收退回':'task.return',
+      'AI 验收已停止':'task.note', 'AI 验收待确认':'task.note' }[title];
+    if (kind !== e.kind || !lines.length) return;
+    return { title, agent:e.actor.slice(reviewPrefix.length), evidence:lines.join('\n') };
+  };
+
   // Independent sessions report checkpoints, not a live process or a percentage.
-  A.taskProgress = (t, compact = false) => {
+  A.taskProgress = (t, {compact, stale} = {}) => {
     if (!t || t.status !== 'doing' || t.role !== 'ai' || t.archived || A.runs[t.id]) return '';
-    const runState = C.executionState(t,A.state.events);
+    const events = eventsFor(t.id);
+    const runState = C.executionState(t,events);
     const state = t.blocked ? '已阻塞' : runState === 'running' ? '看板执行状态待核对' :
       runState === 'paused' ? '执行已停止' : runState === 'returned' ? '已退回 · 待执行' : '已认领';
-    const feedback = runState === 'returned' && A.state.events.findLast(e => e.taskId === t.id && e.kind === 'task.return')?.note;
-    const last = !runState && A.state.events.findLast(e => e.taskId === t.id &&
-      (t.progress ? e.note === t.progress || e.note.startsWith(t.progress + '\n') :
+    const returned = runState === 'returned' && events.findLast(e => e.kind === 'task.return');
+    const feedback = returned && (A.reviewResult(returned)?.evidence || returned.note);
+    const last = !runState && events.findLast(e =>
+      t.progress ? e.note === t.progress || e.note.startsWith(t.progress + '\n') :
         ['task.claim','task.return','task.submit','task.sync'].includes(e.kind) ||
-        (e.kind === 'task.note' && e.actor.startsWith('AI'))));
+        (e.kind === 'task.note' && e.actor.startsWith('AI')));
     const fallback = last?.kind === 'task.sync' ? t.note && '工程备注 · ' + t.note :
       ['task.claim','task.note'].includes(last?.kind) ? last.note : '';
     const message = t.progress || (feedback && '退回意见 · ' + feedback) || fallback || (!runState && !t.blocked ? '等待进度回报' : '');
     const updated = (t.progress || fallback) && last?.time || t.updated;
-    const info = compact ? [] : [t.checks.length ? '验收 ' + t.checks.filter(c=>c.done).length + '/' + t.checks.length : '',
+    // The delivery tab already shows the count, except when the editor holds an older draft.
+    const info = compact ? [] : [stale && t.checks.length ? '最新验收 ' + t.checks.filter(c=>c.done).length + '/' + t.checks.length : '',
       t.commits.length ? t.commits.length + ' 个提交' : '', t.artifacts ? '已记录产物' : ''].filter(Boolean);
     const r = repo(t.projectId);
     const tree = !r?.stale && t.branches[0] && r?.worktrees?.find(w=>w.branch === t.branches[0] && !w.warning && !w.prunable);
@@ -270,7 +364,7 @@
         ${t.due ? `<dt>截止日</dt><dd class="${late ? 'danger' : ''}">${h(t.due)}${late ? ' · 已逾期' : ''}</dd>` : ''}
         ${t.blocked ? `<dt>阻塞原因</dt><dd class="danger note">${h(t.blocked)}</dd>` : ''}
       </dl>
-      ${A.taskProgress(t,true)}
+      ${A.taskProgress(t,{compact:true})}
       ${t.description ? `<p class="note">${h(t.description)}</p>` : ''}
       ${t.checks.length ? `<section><h3>验收 ${passed}/${t.checks.length}</h3>
         <ul>${t.checks.map(c => `<li><span class="muted">${c.done ? '已通过' : '待验收'}</span>${h(c.text)}</li>`).join('')}</ul></section>` : ''}
@@ -378,12 +472,15 @@
       </div>
       <div id="results">${gitBody()}</div>`;
   }
-  function repoStatus(r) {
+  function repoStatus(p, r) {
+    if (!p.path) return '未绑定目录';
     if (A.offline) return '离线副本';
     if (!r) return A.syncing ? '读取中…' : '尚未同步';
     if (r.kind !== 'repo') return h(r.message);
     const count = r.worktrees.reduce((sum,w) => sum + (w.dirty || 0), 0);
-    return `${r.stale ? `<span class="danger">缓存 ${date(r.synced,'full')}</span>　` : ''}${r.branches.length} 个分支　${r.worktrees.length} 个工作树　${count ? `<span class="dirty">${count} 项变更</span>` : '干净'}`;
+    return `<span class="counts">${r.stale ? `<span class="danger">缓存 ${date(r.synced,'full')}</span>` : ''}
+      <span>${r.branches.length} 个分支</span> <span>${r.worktrees.length} 个工作树</span>
+      ${count ? `<span class="dirty">${count} 项变更</span>` : '干净'}</span>`;
   }
   function gitBody() {
     const sections = [];
@@ -395,7 +492,7 @@
       if (A.gitQuery && !rows.length) continue;
       const title = `<header class="section-head"><h2 ${theme(p.id)}>${h(p.name)}</h2>
         <span class="muted small">${h(p.host || '本机')}</span>
-        <span class="muted small">${repoStatus(r)}</span>
+        <span class="muted small">${repoStatus(p,r)}</span>
         <div class="section-actions">
           ${isRepo ? `<button class="link" data-do="history" data-p="${p.id}"${r.stale ? ' disabled title="恢复连接后可查看提交历史"' : ''}>提交历史</button>
             <button class="link" data-do="trees" data-p="${p.id}">工作树</button>
@@ -403,7 +500,7 @@
           <button class="link" data-do="edit-project" data-p="${p.id}">设置</button>
         </div></header>`;
       if (!isRepo) {
-        sections.push(`<section class="group">${title}<div class="pathline mono">${h(p.path || '未绑定目录')}</div></section>`);
+        sections.push(`<section class="group">${title}${p.path ? `<div class="pathline mono split">${h(p.path)}</div>` : ''}</section>`);
         continue;
       }
       sections.push(`<section class="group">${title}
@@ -435,13 +532,18 @@
     return sections.join('') || '<div class="empty">没有匹配的分支</div>';
   }
 
-  A.events = (events, detail = false) => events.map(e => `<div class="event">
+  A.events = (events, detail = false) => events.map(e => {
+    const review = A.reviewResult(e);
+    const summary = review ? e.summary.replace(/^(验收通过|退回修改|留言)(?= · |$)/,review.title) : e.summary;
+    const note = review ? review.evidence : e.note;
+    return `<div class="event">
     <time datetime="${h(e.time)}">${date(e.time, 'full')}</time>
-    <div><div class="event-meta"><strong>${h(e.actor)}</strong> ${!detail && e.taskId ?
+    <div><div class="event-meta"><strong>${h(review ? review.agent : e.actor)}</strong> ${!detail && e.taskId ?
       `<button class="link" data-do="task" data-id="${e.taskId}">${C.code(e.taskId)}　${h(e.title)}</button>` : ''}
       ${!detail && e.projectId ? `<span class="subtle" ${theme(e.projectId)}>${h(project(e.projectId)?.name)}</span>` : ''}</div>
-      <div class="event-text">${h(e.summary)}</div>${e.note ? `<div class="note">${h(e.note)}</div>` : ''}</div>
-  </div>`).join('');
+      <div class="event-text">${h(summary)}</div>${note ? `<div class="note">${h(note)}</div>` : ''}</div>
+    </div>`;
+  }).join('');
   function logPage() {
     return `${heading(`<button data-do="report">导出任务报告</button>`)}
       <div class="filters"><input type="search" id="log-q" class="search" placeholder="搜索任务、操作者或内容" aria-label="搜索记录" value="${h(A.logQuery)}">
@@ -451,7 +553,7 @@
   function logBody() {
     const events = A.state.events.filter(e => (!A.pid || e.projectId === A.pid) &&
       (!A.logKind || (A.logKind === 'review' && (['task.claim','task.submit','task.return','task.approve'].includes(e.kind)
-        || e.actor.startsWith('AI 验收 · ')))
+        || e.actor.startsWith(reviewPrefix)))
       || (A.logKind === 'project' && !e.taskId) || (A.logKind === 'note' && e.kind === 'task.note')
       || (A.logKind === 'task' && e.taskId && e.kind !== 'task.note')) &&
       includes([e.actor,e.summary,e.note,e.title,project(e.projectId)?.name,C.code(e.taskId)], A.logQuery)).reverse();
@@ -460,6 +562,18 @@
     return `<div class="log-list">${A.events(events.slice(0,limit))}${events.length > limit ? '<button data-do="more-log">查看更多</button>' : ''}</div>`;
   }
 
+  A.hostLabel = (host, machine) => {
+    if (host === '本机' || !machine || lower(host.trim()) === lower(machine.trim())) return host;
+    return host + '（' + machine + '）';
+  };
+  function connectionRow(c) {
+    const target = c.target === c.name ? '同连接名' : c.target === c.machine ? '同服务器名' : '';
+    return `<tr><td>${h(A.hostLabel(c.name,c.machine))}</td>
+      <td data-label="SSH 目标">${target ? `<span class="muted" title="${h(c.target)}">${target}</span>` : `<span class="mono">${h(c.target)}</span>`}</td>
+      <td data-label="备用目标"><span class="mono">${h(c.fallback || '—')}</span></td>
+      <td class="nowrap"><button class="link" data-do="connection" data-host="${h(c.name)}">设置</button>
+        <button class="link" data-do="new-project" data-host="${h(c.name)}">添加项目</button></td></tr>`;
+  }
   function projectPage() {
     const archived = A.state.projects.filter(p => p.archived);
     if (A.showArchivedProjects && !archived.length) {
@@ -475,24 +589,26 @@
           ${archived.length ? `<button class="link" data-do="project-archive-filter">${inArchive ? '返回项目列表' : '已归档项目'}</button>` : ''}
           ${inArchive || A.selection ? '' : '<button class="primary" data-do="new-project">添加项目</button>'}
         </div></div>${batchBar(inArchive)}`;
-    const table = rows.length ? `<div class="scroll"><table class="project-table"><thead><tr>
+    const table = rows.length ? `<div class="scroll"><table class="project-table${A.selection ? '' : ' settings-table'}"><thead><tr>
         <th>项目</th><th>位置</th><th>比较基线</th>${inArchive ? '' : '<th>Git 状态</th>'}<th>未完成 / 全部</th>${A.selection ? '' : '<th>操作</th>'}</tr></thead><tbody>
         ${rows.map(p => {
           const tasks = active(p);
           const r = inArchive ? null : repo(p.id);
+          const taskError = !inArchive && p.taskHead && A.sources[p.id]?.error;
+          const gitError = r?.error && (r.kind === 'repo' || r.error !== r.message) && r.error !== taskError ? r.error : '';
           const label = `<span ${theme(p.id)}>${h(p.name)}</span>`;
           const name = A.selection ? `<label class="project-choice"><input type="checkbox" data-select-project="${p.id}">${label}</label>`
             : p.archived ? label : `<button class="link plain" data-do="goto-project" data-p="${p.id}">${label}</button>`;
           return `<tr${A.selection ? ' data-project-row' : ''}><td>${name}</td>
-          <td class="repo-path"><div>${h(p.host || '本机')} · ${p.taskHead ?
+          <td class="repo-path" data-label="位置"><div>${h(p.host || '本机')} · ${p.taskHead ?
             `<span class="mono" title="${h(p.taskHead)}">board/tasks · ${h(p.taskHead.slice(0,8))}</span>` : '桌面任务'}</div>
-            <span class="muted mono">${h(p.path || '—')}</span>
-            ${!inArchive && p.taskHead && A.sources[p.id]?.error ? `<div class="danger small">任务缓存 · ${h(A.sources[p.id].error)}</div>` : ''}
+            ${p.path ? `<span class="muted mono">${h(p.path)}</span>` : ''}
+            ${taskError ? `<div class="danger small">任务缓存 · ${h(taskError)}</div>` : ''}
             ${!inArchive && p.taskHead && A.sources[p.id]?.guideError ? `<div class="danger small">规范同步失败 · ${h(A.sources[p.id].guideError)}</div>` : ''}
             ${!inArchive && p.taskHead && A.sources[p.id]?.warning ? `<div class="dirty small">${h(A.sources[p.id].warning)}</div>` : ''}</td>
-          <td class="mono split">${h(p.base || r?.base || '自动')}</td>
-          ${inArchive ? '' : `<td>${repoStatus(r)}${r?.error ? `<div class="danger small">${h(r.error)}</div>` : ''}</td>`}
-          <td>${tasks.filter(t => t.status !== 'done').length} / ${tasks.length}</td>
+          <td data-label="比较基线"><span class="mono">${h(p.base || r?.base || '自动')}</span></td>
+          ${inArchive ? '' : `<td data-label="Git 状态">${repoStatus(p,r)}${gitError ? `<div class="danger small">${h(gitError)}</div>` : ''}</td>`}
+          <td data-label="未完成 / 全部">${tasks.filter(t => t.status !== 'done').length} / ${tasks.length}</td>
           ${A.selection ? '' : `<td class="nowrap"><button class="link" data-do="edit-project" data-p="${p.id}">设置</button>
           ${p.path && !A.offline && !p.archived && (!p.taskHead || A.sources[p.id]?.error) ?
             `<button class="link" data-do="link-project" data-p="${p.id}">${p.taskHead ? '重新接入' : '接入任务'}</button>` : ''}
@@ -505,10 +621,9 @@
     return header + table + (A.offline ? '<div class="notice">运行“启动看板.cmd”可读取服务器和本机的 Git 信息。</div>' :
           `<section class="group connections"><header class="section-head"><h2>SSH 连接</h2><span class="spacer"></span>
           <button class="link" data-do="connection">添加连接</button></header>
-          ${conns.length ? `<div class="scroll"><table><thead><tr><th>名称</th><th>SSH 目标</th><th>备用目标</th><th>服务器</th><th>操作</th></tr></thead>
-          <tbody>${conns.map(c => `<tr><td>${h(c.name)}</td><td class="mono">${h(c.target)}</td><td class="mono">${h(c.fallback || '—')}</td><td>${h(c.machine)}</td>
-            <td><button class="link" data-do="connection" data-host="${h(c.name)}">设置</button>
-            <button class="link" data-do="new-project" data-host="${h(c.name)}">添加项目</button></td></tr>`).join('')}</tbody></table></div>` : ''}</section>`);
+          ${conns.length ? `<div class="scroll"><table class="settings-table"><thead><tr>
+            <th>连接名称（服务器）</th><th>SSH 目标</th><th>备用目标</th><th>操作</th></tr></thead>
+            <tbody>${conns.map(connectionRow).join('')}</tbody></table></div>` : ''}</section>`);
   }
 
   A.syncLabel = () => {

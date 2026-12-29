@@ -103,7 +103,9 @@
   }
 
   function stats({ files, total, added, deleted }) {
-    return `<div class="history-stats">变更 ${total} 个文件 <span class="mono added">+${added}</span><span class="mono deleted">−${deleted}</span></div>
+    const totals = total === 1 && files.length === 1 ? '' :
+      `<span class="mono added">+${added}</span><span class="mono deleted">−${deleted}</span>`;
+    return `<div class="history-stats">变更 ${total} 个文件${totals}</div>
       ${files.map(f => `<div class="history-file"><bdi class="mono">${h(f.path)}</bdi>
         ${f.plus === '-' ? '<span class="subtle">二进制</span>' :
           `<span class="mono added">+${h(f.plus)}</span><span class="mono deleted">−${h(f.minus)}</span>`}</div>`).join('')}
@@ -244,10 +246,10 @@
       }
       const top = append ? list.scrollTop : 0;
       list.innerHTML = `<div class="history-table">
-        <div class="history-columns"><span>分支树</span><span>提交说明 <span class="history-count">已加载 ${commits.length} 条</span></span>
+        <div class="history-columns"><span>分支树</span><span>提交说明 <span class="history-count">${more ? '已加载' : '共'} ${commits.length} 条</span></span>
           <span class="history-author">作者</span><span class="history-date">提交时间</span><span class="history-sha">提交号</span></div>
         <div class="history-rows">${graph(commits, more, list)}${commits.map((c, i) => row(pid, c, i)).join('')}</div></div>
-        <div class="history-end">${more ? button('more', '加载更早的提交') : `已显示全部 ${commits.length} 条提交`}</div>`;
+        <div class="history-end">${more ? button('more', '加载更早的提交') : ''}</div>`;
       buttons = $$('.history-row', list);
       A.paintThemes?.(list);
       list.scrollTop = top;

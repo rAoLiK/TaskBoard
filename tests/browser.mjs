@@ -86,6 +86,8 @@ test('提交历史绘制分支树，支持搜索、文件统计、定位父提�
   const history = name => click('[data-history='+name+']');
   await rows.first().waitFor();
   assert.equal(await rows.count(),4);
+  assert.equal(await loc('.history-count').innerText(),'共 4 条');
+  assert.equal(await loc('.history-end').isVisible(),false);
   const styles = (selector, props) => loc(selector).evaluate((el, props) =>
     props.map(k => getComputedStyle(el)[k]), props);
   const sameStyle = async (before, after, ...properties) => {
@@ -105,6 +107,7 @@ test('提交历史绘制分支树，支持搜索、文件统计、定位父提�
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),merge);
   await history('files');
   assert.match(await loc('.history-file').textContent(),/file\.txt[\s\S]*\+1/);
+  assert.equal(await page.locator('.history-stats .added').count(),0);
   await click('[data-hash="'+feature+'"]');
   assert.match(await detail.textContent(),/RTL update/);
   await loc('#history-q').fill('rtl');
@@ -269,12 +272,17 @@ test('项目设置逐级继承和恢复，工作树配置用于交接、分支�
   await tab('git'); await loc('.compare-summary').waitFor();
   assert.equal(await loc('#field-base').inputValue(),'release');
   await select('target','main'); assert.equal(await loc('#field-base').inputValue(),'main');
+  await loc('h3.compare-summary').waitFor();
+  assert.deepEqual(await page.locator('#comparison h3').allInnerTexts(),['最近提交']);
   await select('target','feat/rtl'); assert.equal(await loc('#field-base').inputValue(),'release');
   await tab('details'); await act('handoff');
   assert.match(await loc('#brief-text').inputValue(),/比较基线　release[\s\S]+公共约定\n\n分支环境\n\n独立环境[\s\S]+make rtl/);
   await click('#no'); await act('start-run'); await loc('.run-plan').waitFor();
+  assert.match(await loc('#question .settings-preview summary').innerText(),/工作树 · 基线 release/);
   await click('#question .settings-preview summary');
-  assert.match(await loc('#question .settings-preview').textContent(),/工作树 · 基线 release[\s\S]*独立环境[\s\S]*make rtl/);
+  const expanded = await loc('#question .settings-preview').innerText();
+  assert.match(expanded,/工作树[\s\S]*比较基线\s*release[\s\S]*独立环境[\s\S]*make rtl/);
+  assert.equal(expanded.match(/release/g).length,1);
   await click('#no'); await act('close'); await closed();
   await button('项目管理'); await act('edit-project'); await scope('worktree');
   assert.equal(await loc('#field-scope-target').inputValue(),tree);
@@ -353,17 +361,20 @@ test('简短确认无空白正文，取消保留草稿，执行和验收只显�
   let host = 'gpu-host';
   await page.route('**/api/run/plan',async route=>{
     const {mode,agent} = route.request().postDataJSON();
-    await route.fulfill({json:{agent:agent || 'Codex',mode,host,machine:'gpu-host',branch:'main',
+    await route.fulfill({json:{agent:agent || 'Codex',mode,host,machine:'gpu-host',branch:'main',settings:{base:agent === 'Claude' ? 'release' : 'main',scope:'project'},
       project:'示例工程',hash:'1234567890',cwd:'/work/sample'}});
   });
   await click('.task-card[data-id="1"]'); await act('ai-review');
   const firstRow = loc('#review-plan .run-plan dd');
   assert.equal(await firstRow.innerText(),'gpu-host');
+  assert.match(await loc('#review-plan').innerText(),/main（基线） · 1234567890/);
+  assert.doesNotMatch(await loc('#review-plan').innerText(),/比较基线/);
   assert.equal(await loc('#no').innerText(),'取消');
   assert.ok((await question.boundingBox()).width > size.width);
   host = '计算节点';
   await page.selectOption('#review-agent','Claude');
   assert.equal(await firstRow.innerText(),'计算节点（gpu-host）');
+  assert.match(await loc('#review-plan').innerText(),/比较基线\s*release/);
   await click('#no'); await act('close'); await closed();
   host = 'GPU-HOST';
   await click('.task-card[data-id="2"]'); await act('start-run');
@@ -371,6 +382,48 @@ test('简短确认无空白正文，取消保留草稿，执行和验收只显�
   await click('#no'); await act('close'); await closed();
   await act('batch-start'); await click('#select-all'); await click('[data-op=ai-review]');
   assert.equal(await loc('[data-review-state=ready] .subtle').innerText(),'示例工程 · GPU-HOST');
+  assert.match(await loc('[data-review-state=ready]').innerText(),/main（基线） · 1234567890/);
+  assert.deepEqual(errors,[]);
+});
+
+test('项目、SSH 连接及提交明细只显示一次相同信息，窄屏保留操作和完整标题', {timeout:45000}, async t=>{
+  const {page,loc,button,act,closed,click,tab,store,path,git,synced,errors} = await setup(t);
+  git('commit','--allow-empty','-qm','修复任务筛选后切换分支时的滚动位置');
+  await store.update({type:'project.add',data:{name:'主工程',path,base:'main'}});
+  await store.update({type:'project.add',data:{name:'未接入工程'}});
+  await writeFile(join(store.dir,'connections.json'),JSON.stringify([
+    {name:'gpu-host',machine:'GPU-HOST',target:'gpu-host',fallback:'gpu-alt'},
+    {name:'office',machine:'compute-01',target:'user@internal.example'}
+  ]));
+  await store.update({type:'task.add',projectId:1,data:{title:'核对滚动位置',branches:['main']}});
+  const note = 'AI 验收待确认\n人工补充的原文';
+  await store.update({type:'task.note',id:1,version:1,actor:'人工',note});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await button('Git 分支');
+  assert.equal((await loc('#results').innerText()).match(/未绑定目录/g).length,1);
+  await button('项目管理');
+  const rows = page.locator('.connections tbody tr');
+  assert.equal((await rows.first().innerText()).match(/gpu-host/gi).length,1);
+  assert.match(await rows.first().innerText(),/同连接名[\s\S]*gpu-alt/);
+  assert.match(await rows.last().innerText(),/office（compute-01）[\s\S]*user@internal.example/);
+  await page.setViewportSize({width:320,height:780});
+  await page.selectOption('#appearance','dark');
+  for (const selector of ['.project-table','.connections table']) {
+    assert.ok(await loc(selector).evaluate(el=>el.parentElement.scrollWidth <= el.parentElement.clientWidth+1));
+  }
+  await click('[data-do=connection][data-host="gpu-host"]');
+  assert.equal(await loc('#field-target').inputValue(),'gpu-host');
+  await act('close'); await closed();
+  await button('任务看板'); await act('task');
+  await tab('history');
+  assert.equal(await loc('.history .event .note').innerText(),note);
+  await tab('git'); await loc('.commit-list').waitFor();
+  assert.ok(await loc('.commit-list tr').evaluate(row=>{
+    const [sha,subject,action] = [...row.cells].map(cell=>cell.getBoundingClientRect());
+    return subject.top >= sha.bottom && subject.top >= action.bottom && subject.width >= row.clientWidth-1;
+  }));
+  await act('toggle-sha');
+  assert.equal(await loc('.commit-list [data-do=toggle-sha]').innerText(),'取消关联');
   assert.deepEqual(errors,[]);
 });
 
@@ -405,6 +458,10 @@ test('AI 验收单独确认，保留人工入口和原负责人，证据不足�
   assert.equal(await loc('[data-do=stop-run]').innerText(),'停止验收');
   await loc('.acceptance-result').waitFor({timeout:15000});
   assert.match(await loc('.acceptance-result').innerText(),/验收通过[\s\S]*Claude[\s\S]*file.txt/);
+  await click('[data-tab=history]');
+  const review = loc('.history .event');
+  assert.equal((await review.innerText()).match(/验收通过/g).length,1);
+  assert.match(await review.innerText(),/Claude[\s\S]*AI 验收通过[\s\S]*待验收 → 已完成[\s\S]*file.txt/);
   const reviewed = (await store.read()).tasks[0];
   assert.equal(reviewed.status,'done');
   assert.equal(reviewed.owner,first.owner);
@@ -417,6 +474,10 @@ test('AI 验收单独确认，保留人工入口和原负责人，证据不足�
   await confirm();
   await loc('.acceptance-result').waitFor({timeout:15000});
   assert.match(await loc('.acceptance-result').innerText(),/待确认[\s\S]*缺少可核对的报告/);
+  assert.equal(await loc('.task-card[data-id="2"] .task-mark').getAttribute('data-state'),'uncertain');
+  await click('[data-tab=history]');
+  assert.equal(await loc('.history .event-text').innerText(),'AI 验收待确认');
+  assert.doesNotMatch(await loc('.history .event .note').innerText(),/AI 验收待确认/);
   assert.equal((await store.read()).tasks[1].status,'review');
   await act('approve'); await confirm(); await closed();
   assert.equal((await store.read()).tasks[1].status,'done');
@@ -429,6 +490,7 @@ test('AI 验收单独确认，保留人工入口和原负责人，证据不足�
   await confirm();
   await loc('.acceptance-result').waitFor({timeout:15000});
   assert.match(await loc('.acceptance-result').innerText(),/验收退回[\s\S]*Codex[\s\S]*内容与要求不符/);
+  assert.equal(await loc('.task-card[data-id="3"] .task-mark').getAttribute('data-state'),'returned');
   assert.equal((await store.read()).tasks[2].status,'doing');
   assert.equal(await loc('[data-do=ai-review]').count(),0);
   assert.deepEqual(errors,[]);
@@ -453,6 +515,8 @@ test('批量 AI 验收预览跳过原因，支持整批停止、刷新后继续�
     await click('[data-do=batch][data-op=ai-review]');
     await loc('#review-plan [data-review-ready]').waitFor({timeout:15000});
     assert.equal(await page.locator('[data-review-state=ready]').count(),2);
+    assert.equal((await loc('#review-plan').innerText()).split(path).length,2);
+    assert.equal(await loc('#review-plan h3').innerText(),'跳过原因');
     for (const id of [3,4,5]) {
       const skipped = loc('[data-review-task="' + id + '"][data-review-state=skipped]');
       assert.ok((await skipped.innerText()).trim().length);
@@ -817,13 +881,17 @@ test('独立 AI 领取后实时更新进度，保留编辑草稿且不再提供�
   await act('task');
   assert.ok(await start.isVisible());
   await update('task.claim',{owner:'Codex'});
+  assert.equal(await loc('.task-mark').getAttribute('data-state'),'claimed');
   assert.equal(await start.isVisible(),false);
   assert.equal(await loc('[data-do=stop-run]').isVisible(),false);
   assert.match(await progress(),/已认领[\s\S]*等待进度回报/);
   await update('task.note',{},'已准备测试环境');
   assert.match(await progress(),/已准备测试环境/);
   await update('task.edit',{progress:'单测已通过，正在联调 <probe>',checks:[{text:'单测',done:true},{text:'联调',done:false}],commits:['ace1234']});
-  assert.match(await progress(),/正在联调 <probe>[\s\S]*验收 1\/2[\s\S]*1 个提交/);
+  assert.match(await progress(),/正在联调 <probe>[\s\S]*1 个提交/);
+  assert.equal(await loc('.task-mark').getAttribute('data-state'),'doing');
+  assert.equal(await loc('[data-tab=delivery] .tab-count').innerText(),'1/2');
+  assert.doesNotMatch(await progress(),/验收 1\/2/);
   await act('close'); await closed();
   await loc('.doing .task-card').hover(); await loc('#task-preview').waitFor();
   assert.match(await loc('#task-preview').innerText(),/正在联调 <probe>/);
@@ -988,6 +1056,54 @@ test('负责人按项目、归档状态与责任方分组，清空名称后仍�
   assert.doesNotMatch(await role.textContent(),/专用助手/);
   await role.selectOption('ai');
   assert.equal(await page.locator('.task-card').count(),2);
+  assert.deepEqual(errors,[]);
+});
+
+test('每张卡片仅有一个无文字状态图标，多分支同步切换排队、验收及停止状态', {timeout:45000}, async t=>{
+  const {page,loc,button,act,store,synced,errors} = await setup(t);
+  await store.update({type:'project.add',data:{name:'很长的工程名称用于检查小屏幕状态图标是否被挤出'}});
+  for (const [i,data] of [
+    {status:'todo'}, {status:'doing'}, {status:'review',branches:['main','test']},
+    {status:'done'}, {status:'doing',blocked:'等待回复'}, {}, {}
+  ].entries()) {
+    await store.update({type:'task.add',projectId:1,data:{title:'任务 '+i,branches:['main'],...data}});
+  }
+  for (const [id,runState] of [[6,'running'],[7,'paused']]) {
+    await store.update({type:'task.claim',id,version:1,data:{owner:'Codex'},runState});
+  }
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  const marks = id => page.locator(`.task-card[data-id="${id}"] .task-mark`);
+  const state = id => marks(id).first().getAttribute('data-state');
+  assert.deepEqual(await Promise.all([1,2,3,4,5,6,7].map(state)),
+    ['todo','doing','review','done','blocked','unknown','paused']);
+  const fits = async () => assert.ok(await page.locator('.task-card').evaluateAll(cards=>cards.every(card=>{
+    const icons = card.querySelectorAll('svg.task-mark');
+    const mark = icons[0];
+    if (icons.length !== 1 || mark.textContent || !mark.getAttribute('aria-label')) return false;
+    const box = mark.getBoundingClientRect();
+    return box.width >= 14 && box.left >= card.querySelector('.card-project').getBoundingClientRect().right &&
+      box.right <= card.querySelector('.priority').getBoundingClientRect().left && card.scrollWidth <= card.clientWidth + 1;
+  })));
+  await fits();
+  await page.selectOption('#appearance','dark');
+  await page.setViewportSize({width:320,height:780});
+  await fits();
+  await button('按分支'); await act('batch-start'); await fits(); await act('batch-end');
+  const {revision} = await store.read();
+  const review = {id:'review',mode:'acceptance',queued:true,agent:'Codex'};
+  const runs = {3:review,6:{id:'execution',mode:'execution',agent:'Codex'}};
+  await page.route('**/api/revision',route=>route.fulfill({json:{revision,runs}}));
+  const poll = () => page.evaluate(()=>Board.poll());
+  await poll();
+  assert.equal(await state(6),'executing');
+  assert.equal(await marks(3).count(),2);
+  const card = await loc('.task-card[data-id="3"]').elementHandle();
+  for (const [expected,changes] of [['queued',{}],['inspecting',{queued:false}],['stopping',{stopping:true}]]) {
+    Object.assign(review,changes);
+    await poll();
+    assert.deepEqual(await marks(3).evaluateAll(els=>els.map(el=>el.dataset.state)),[expected,expected]);
+    assert.ok(await card.evaluate(el=>el.isConnected));
+  }
   assert.deepEqual(errors,[]);
 });
 
