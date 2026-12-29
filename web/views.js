@@ -444,12 +444,16 @@
       groups.get(run.batchId).push({ id,run });
     }
     return [...groups].map(([batchId,items]) => {
-      const { id,run } = items.find(item => !item.run.queued) || items[0];
+      const active = items.filter(item => !item.run.queued);
+      const queued = items.length - active.length;
+      const { run } = items[0];
       const stopping = items.every(item => item.run.stopping || item.run.finishing);
-      const title = C.code(id) + '  ' + (A.task(id)?.title || '');
+      const titles = active.map(({id}) => C.code(id) + '  ' + (A.task(id)?.title || ''));
+      const phases = [run.agent,active.length && '验收中 ' + active.length + ' 项',queued && '排队 ' + queued + ' 项'];
+      if (active.length) phases.push(active.length === 1 ? titles[0] : active.map(({id})=>C.code(id)).join('、'));
       return `<div class="batch-review-progress small">
         <strong>批量 AI 验收</strong><span role="status">剩余 ${items.length}/${run.batchSize} 项</span>
-        <span class="subtle" title="${h(title)}">${h(run.agent)} · ${h(title)}</span>
+        <span class="subtle" title="${h(titles.join('\n'))}">${h(phases.filter(Boolean).join(' · '))}</span>
         <button class="link danger" data-do="stop-batch-review" data-batch-id="${h(batchId)}"${stopping ? ' disabled' : ''}>停止整批</button>
       </div>`;
     }).join('');

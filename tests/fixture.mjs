@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 
 // Inject a disposable subprocess at server construction time. Tests never
 // resolve an installed AI tool, contact a provider or use its credentials.
-export function testAgent(mode = 'review', delay = 0) {
+export function testAgent(mode = 'review', delay = 0, releaseDir) {
   const script = `
     const fs = require('node:fs');
     const raw = fs.readFileSync(0,'utf8');
@@ -15,9 +15,11 @@ export function testAgent(mode = 'review', delay = 0) {
     const input = process.argv.includes('--input-format') ? JSON.parse(raw).message.content : raw;
     if (!input.includes('board/tasks') || input.includes('skip-test')) process.exit(2);
     if (mode === 'error') { console.error('login required (private stderr)'); process.exit(7); }
-    let verdict;
+    let verdict, release;
     if (mode === 'acceptance') {
       const task = JSON.parse(input.split('\\n').find(line=>line.startsWith('{"project"')));
+      const dir = ${JSON.stringify(releaseDir)};
+      if (dir) release = require('node:path').join(dir,'release-' + task.task);
       const content = fs.readFileSync('file.txt','utf8').trim();
       verdict = task.artifacts !== 'file.txt' ? {verdict:'uncertain',result:'缺少可核对的报告'} :
         content === 'base' ? {verdict:'pass',result:'file.txt 的内容为 base'} :
@@ -45,7 +47,9 @@ export function testAgent(mode = 'review', delay = 0) {
       emit({type:'item.started',item:{type:'command_execution',command:'private command'}});
       emit({type:'item.completed',item:{type:'reasoning',text:'private reasoning'}});
     }
-    setTimeout(() => {
+    // Let concurrency tests release individual reviewers in a deterministic order.
+    setTimeout(function finish() {
+      if (release && !fs.existsSync(release)) return setTimeout(finish,25);
       const report = mode === 'malformed' ? 'finished' : JSON.stringify(verdict || {
         status: mode === 'blocked' ? 'blocked' : 'review',
         result: mode === 'blocked' ? '需要测试样本' : '已修正输出，运行 npm test 通过',

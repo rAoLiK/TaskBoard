@@ -335,6 +335,50 @@ test('指派 AI 后确认执行，刷新进度并由人工验收', { timeout: 45
   assert.deepEqual(errors,[]);
 });
 
+test('提示位于最上层弹窗，复制仅提示一次，重绘和关闭后不丢失也不遮挡按钮', {timeout:45000}, async t=>{
+  const {page,loc,act,tab,click,button,closed,store,path,synced,errors} = await setup(t);
+  await store.update({type:'project.add',data:{name:'示例工程',path,base:'main'}});
+  await store.update({type:'task.add',projectId:1,data:{title:'核对提交',branches:['main'],status:'review',result:'完成'}});
+  await page.reload(); await loc('.task-card').waitFor(); await synced();
+  await page.setViewportSize({width:320,height:650});
+  await page.selectOption('#appearance','dark');
+  const toast = loc('#toast');
+  const visible = async (host,message) => {
+    await loc(host + ' > #toast').waitFor();
+    assert.equal(await page.locator('#toast').count(),1);
+    assert.equal(await toast.innerText(),message);
+    assert.ok(await toast.evaluate(el=>{
+      const box = el.getBoundingClientRect();
+      const bar = el.closest('dialog')?.querySelector('.dialog-foot')?.getBoundingClientRect();
+      if (box.left < 0 || box.top < 0 || box.bottom > innerHeight || box.right > innerWidth) return false;
+      if (bar && box.left < bar.right && box.bottom > bar.top && box.top < bar.bottom) return false;
+      if (getComputedStyle(el).pointerEvents !== 'none') return false;
+      // Playwright's visibility check alone also passes for a toast behind a modal backdrop.
+      el.style.pointerEvents = 'auto';
+      const top = document.elementFromPoint(box.x + box.width/2,box.y + box.height/2);
+      el.style.pointerEvents = '';
+      return top === el;
+    }),host);
+  };
+  await act('task'); await tab('git'); await button('复制路径');
+  await visible('#panel','已复制');
+  assert.doesNotMatch(await loc('#panel .dialog-head').textContent(),/已复制/);
+  await act('handoff'); await visible('#question','已复制');
+  await page.evaluate(()=>Board.error(new Error('复制失败，请重试')));
+  await visible('#question','复制失败，请重试');
+  assert.ok(await loc('#toast.error').isVisible());
+  await click('#no'); await visible('#panel','复制失败，请重试');
+  await page.evaluate(()=>Board.openTask(1));
+  await visible('#panel','复制失败，请重试');
+  await act('close'); await closed(); await visible('body','复制失败，请重试');
+  await button('Git 分支'); await act('history'); await click('.history-row'); await act('copy-value');
+  await page.waitForFunction(()=>document.querySelector('#toast').textContent==='已复制');
+  await visible('#panel','已复制');
+  assert.equal(await loc('#toast.error').count(),0);
+  await toast.waitFor({state:'hidden',timeout:5000});
+  assert.deepEqual(errors,[]);
+});
+
 test('简短确认无空白正文，取消保留草稿，执行和验收只显示一次同名主机', {timeout:45000}, async t=>{
   const { page, loc, act, click, fill, confirm, closed, synced, store, path, errors } = await setup(t);
   await store.update({type:'project.add',data:{name:'示例工程',path}});
@@ -442,6 +486,7 @@ test('AI 验收单独确认，保留人工入口和原负责人，证据不足�
     for (const op of ['ai-review','approve','return']) assert.ok(await loc('[data-do='+op+']').isVisible(),op);
     await act('ai-review');
     await loc('#review-plan .run-plan').waitFor();
+    assert.equal(await page.locator('#review-concurrency').count(),0);
   };
   await openReview();
   assert.equal(await loc('#review-agent').inputValue(),'Codex');
@@ -509,12 +554,16 @@ test('批量 AI 验收预览跳过原因，支持整批停止、刷新后继续�
   await page.reload(); await loc('.task-card').waitFor(); await synced();
   await page.setViewportSize({width:320,height:780});
   await page.selectOption('#appearance','dark');
-  const start = async () => {
+  const start = async limit => {
     await act('batch-start');
     await click('#select-all');
     await click('[data-do=batch][data-op=ai-review]');
     await loc('#review-plan [data-review-ready]').waitFor({timeout:15000});
     assert.equal(await page.locator('[data-review-state=ready]').count(),2);
+    const concurrency = loc('#review-concurrency');
+    assert.equal(await concurrency.inputValue(),'2');
+    assert.deepEqual(await concurrency.locator('option').allTextContents(),['1 项（串行）','2 项']);
+    if (limit === 1) await concurrency.selectOption('1');
     assert.equal((await loc('#review-plan').innerText()).split(path).length,2);
     assert.equal(await loc('#review-plan h3').innerText(),'跳过原因');
     for (const id of [3,4,5]) {
@@ -525,16 +574,23 @@ test('批量 AI 验收预览跳过原因，支持整批停止、刷新后继续�
     const dirty = loc('#question [name=allowDirty]');
     assert.ok(await dirty.evaluate(el=>el.required && !el.checked));
     await dirty.check();
+    const started = page.waitForResponse(r=>r.url().endsWith('/api/run/batch'));
     await confirm();
+    const {runs} = await (await started).json();
+    assert.equal(Object.values(runs).filter(r=>!r.queued).length,limit);
     await loc('.batch-review-progress').waitFor();
+    const progress = await loc('.batch-review-progress').innerText();
+    assert.ok(progress.includes('验收中 ' + limit + ' 项'));
+    assert.equal(progress.includes('排队 1 项'),limit === 1);
+    assert.ok(await loc('.batch-review-progress').evaluate(el=>el.scrollWidth <= el.clientWidth+1));
   };
-  await start();
+  await start(1);
   await act('stop-batch-review'); await confirm();
   await loc('.batch-review-progress').waitFor({state:'hidden',timeout:15000});
   assert.deepEqual((await store.read()).tasks.map(t=>t.status),['review','review','todo','review','review']);
   await page.setViewportSize({width:1366,height:800});
   await page.selectOption('#appearance','light');
-  await start();
+  await start(2);
   await page.reload();
   await loc('.batch-review-progress').waitFor();
   await loc('.batch-review-progress').waitFor({state:'hidden',timeout:25000});
@@ -580,6 +636,7 @@ test('安装 Pi 后重新打开可直接指派，批量验收可指定独立模�
   await confirm();
   const {runs} = await (await started).json();
   assert.equal(Object.keys(runs).length,2);
+  assert.ok(Object.values(runs).every(r=>!r.queued));
   for (const r of Object.values(runs)) assert.deepEqual([r.agent,r.model,r.effort],['Pi','deepseek/deepseek-v4-pro','high']);
   await loc('.batch-review-progress').waitFor();
   await loc('.batch-review-progress').waitFor({state:'hidden',timeout:20000});
@@ -1611,7 +1668,7 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     assert.equal(json.version,(await current()).version);
     assert.equal(json.task,1);
     await confirm(); await loc('#question').waitFor({state:'hidden'});
-    await page.waitForFunction(()=>document.querySelector('[data-copied]')?.textContent);
+    await page.waitForFunction(()=>document.querySelector('#panel > #toast:not([hidden])')?.textContent==='交接内容已复制');
     assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/交付格式/);
     await tab('delivery'); await act('reply');
     const reply = { ...json, result:'测试已通过', commits:[git('rev-parse','--short','feat/rtl')], artifacts:'results/summary.json', passed:[1] };

@@ -54,18 +54,57 @@
     return groups;
   };
 
-  let toastTimer;
+  const activeDialog = () => $('#question[open]') || $('#panel[open]');
+  const toast = $('#toast');
+  let toastTimer, toastFooter;
+  function positionToast() {
+    if (toast.hidden) return;
+    toast.style.bottom = '';
+    toast.style.right = '';
+    toast.style.maxWidth = '';
+    if (!toastFooter) return;
+    const bar = toastFooter.getBoundingClientRect();
+    const box = toast.getBoundingClientRect();
+    if (box.left < bar.right && box.top < bar.bottom && box.bottom > bar.top) {
+      // Keep the action row visible even when its buttons wrap on a narrow screen.
+      const padding = parseFloat(getComputedStyle(toastFooter).paddingRight);
+      toast.style.right = Math.ceil(innerWidth - bar.right + padding) + 'px';
+      toast.style.maxWidth = Math.min(540,bar.width - 2 * padding) + 'px';
+      toast.style.bottom = Math.ceil(innerHeight - bar.top + 10) + 'px';
+    }
+  }
+  const toastResize = new ResizeObserver(positionToast);
+  window.addEventListener('resize',positionToast);
+  A.syncToast = () => {
+    // Native modal dialogs sit above the page and make their siblings inert.
+    // Keep the same live region and expiry time when a dialog is rebuilt or closed.
+    const modal = activeDialog();
+    const host = modal || document.body;
+    if (toast.parentNode !== host) host.append(toast);
+    toastResize.disconnect();
+    toastFooter = modal && !toast.hidden && $('.dialog-foot',modal);
+    if (toastFooter) {
+      toastResize.observe(modal);
+      toastResize.observe(toastFooter);
+      toastResize.observe(toast);
+    }
+    positionToast();
+  };
   A.toast = (text, error = false) => {
-    const node = $('#toast');
-    node.textContent = text;
-    node.className = error ? 'error' : '';
-    node.hidden = false;
+    toast.textContent = text;
+    toast.className = error ? 'error' : '';
+    toast.hidden = false;
+    A.syncToast();
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { node.hidden = true; }, error ? 6200 : 2800);
+    toastTimer = setTimeout(() => {
+      toast.hidden = true;
+      toastResize.disconnect();
+      toastFooter = null;
+    }, error ? 6200 : 2800);
   };
   A.error = err => {
     const message = err.message || String(err);
-    const target = $('#panel[open] [data-error]');
+    const target = activeDialog()?.querySelector('[data-error]');
     if (target) {
       target.hidden = false;
       target.textContent = message;
@@ -88,15 +127,13 @@
       const el = document.createElement('textarea');
       el.value = value;
       el.className = 'clipboard';
-      ($('#panel[open]') || document.body).append(el);
+      (activeDialog() || document.body).append(el);
       el.select();
       let success = false;
       try { success = document.execCommand('copy'); } finally { el.remove(); }
       if (!success) throw new Error('浏览器未允许复制，请选中文本后手动复制');
     }
     A.toast(message);
-    const label = $('#panel[open] [data-copied]');
-    if (label) { label.textContent = message; setTimeout(() => { label.textContent = ''; }, 2500); }
   };
 
   let token = '';
@@ -254,7 +291,8 @@
         A.refreshView();
         if (JSON.stringify(old) !== JSON.stringify(A.state.projects)) A.refreshGit(true);
       } else {
-        const changed = Object.keys(A.runs).join() !== Object.keys(runs).join();
+        const changed = Object.keys(A.runs).join() !== Object.keys(runs).join() ||
+          Object.keys(runs).some(id => runs[id].batchId && runs[id].queued !== A.runs[id].queued);
         A.runs = runs;
         if (changed) A.refreshView();
       }

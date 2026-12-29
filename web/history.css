@@ -170,10 +170,6 @@ button.history-row[aria-current=true] { box-shadow: inset 3px 0 var(--link), ins
   dialog.history-dialog { width: 100vw; max-height: 100dvh; border: 0; }
   .history-dialog form { height: 100dvh; max-height: 100dvh; }
   .history-dialog .dialog-head { padding: 12px; flex-wrap: nowrap; font-size: 13px; gap: 12px; }
-  .history-dialog .dialog-head [data-copied]:not(:empty) {
-    display: block; position: absolute; z-index: 3; right: 12px; top: 90px;
-    background: var(--toast-bg); color: var(--toast-ink); padding: 6px 12px;
-  }
   .history-dialog .dialog-body { padding: 12px; }
   .history-toolbar { grid-template-columns: minmax(0, 1fr); margin-bottom: 12px; gap: 8px; }
   .history-detail-scroll { padding: 16px 0; }

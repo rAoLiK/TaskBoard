@@ -115,6 +115,7 @@
     const finish = value => {
       prompt.oncancel = null;
       prompt.close();
+      A.syncToast();
       prompt.replaceChildren();
       resolve(value);
     };
@@ -123,6 +124,7 @@
     $('form',prompt).onsubmit = e => { e.preventDefault(); finish(Object.fromEntries(new FormData(e.target))); };
     bindSuggestions(prompt);
     prompt.showModal();
+    A.syncToast();
   });
 
   function open({ title, body, footer, onSubmit, type = '', tools = '', tabs = '', watch = true }) {
@@ -144,6 +146,7 @@
     if (watch) form.addEventListener('input', e => { if (!e.target.dataset.skip) dirty = true; });
     form.onsubmit = e => { e.preventDefault(); A.guard(() => submitHandler?.(form)); };
     if (!panel.open) panel.showModal();
+    A.syncToast();
     const auto = $('[autofocus]', panel);
     if (auto) auto.focus({ preventScroll: true });
     else {
@@ -158,6 +161,7 @@
     dirty = false;
     A.editor = null;
     if (panel.open) panel.close();
+    A.syncToast();
     if (location.hash.startsWith('#task-')) history.replaceState(null, '', location.pathname + location.search);
   }
   A.close = close;
@@ -638,7 +642,8 @@
       </div>`;
     };
     return `<p data-review-ready>${ready.length} 项将验收${skipped.length ? '，跳过 ' + skipped.length + ' 项' : ''}</p>
-      ${ready.length ? '<p class="subtle">本次验收将使用你的模型额度，依次开启独立只读会话，仅核对各任务的原要求和交付证据。</p>' : ''}
+      ${ready.length ? '<p class="subtle">每项验收会使用模型额度，在独立只读会话中仅核对原要求和交付证据。</p>' : ''}
+      ${ready.length > 1 && !A.info.reviewConcurrency ? '<p class="dirty small">当前服务逐项验收，重启看板服务后可选择并行上限。</p>' : ''}
       ${shared ? `<div class="batch-review-item split">${contexts[0]}</div>` : ''}
       ${ready.map(detail).join('')}
       ${dirty ? `<label class="inline-check"><input name="allowDirty" type="checkbox" required>
@@ -670,13 +675,21 @@
     const owners = new Set(eligible.map(({t})=>t.role === 'ai' && C.agentName(t.owner)));
     const preferred = owners.size === 1 && [...owners][0] || 'Codex';
     const title = batch ? '批量 AI 验收' : 'AI 验收 ' + C.code(tasks[0].id);
+    const limits = batch && eligible.length > 1 && A.info.reviewConcurrency;
+    const reviewer = `<label>验收工具<select id="review-agent" name="agent" disabled>${A.selectFace}<option>正在识别…</option></select></label>`;
+    const controls = limits ? `<div class="form-grid review-controls">${reviewer}
+      <label>并行上限<select id="review-concurrency" name="concurrency" disabled>${A.selectFace}<option>核对中…</option></select></label>
+      </div>` : reviewer;
     const answer = A.ask(title,batch ? '' : tasks[0].title,'开始验收',
-      `<label>验收工具<select id="review-agent" name="agent" disabled>${A.selectFace}<option>正在识别…</option></select></label>
+      `${controls}
       <label id="review-settings" class="inline-check" hidden><input type="checkbox" name="custom">本次验收指定模型和思考等级</label>
       <div id="review-options" hidden>${aiFields('review-')}</div>
       <div id="review-plan" aria-live="polite"></div>
       <div>通过后标记已完成，确认未完成则退回。证据不足时保留待验收，可人工复核。</div>`,true);
     const tool = $('#review-agent',prompt);
+    const concurrency = $('#review-concurrency',prompt);
+    let preferredLimit = limits?.default;
+    if (concurrency) concurrency.onchange = () => { preferredLimit = Number(concurrency.value); };
     const info = $('#review-plan',prompt);
     const start = $('button[type=submit]',prompt);
     start.disabled = true;
@@ -713,6 +726,12 @@
       if (!tool.isConnected) return;
       if (!current()) return prepare();
       plans = rows.map(row => row.plan).filter(Boolean);
+      if (concurrency) {
+        const max = Math.min(plans.length,limits.max);
+        concurrency.disabled = max < 2;
+        concurrency.innerHTML = A.selectFace + (max ? Array.from({length:max},(_,i) =>
+          option(i+1,i ? (i+1) + ' 项' : '1 项（串行）',Math.min(preferredLimit,max))).join('') : '<option>—</option>');
+      }
       info.innerHTML = batch ? batchReviewPlan(rows) : plans.length ? runPlan(plans[0]) :
         `<p class="danger split">${h(rows[0].skip)}</p>`;
       start.disabled = !plans.length;
@@ -740,11 +759,12 @@
       confirmed.reviewOptions = { agent:confirmed.agent, model, effort:confirmed['review-effort'] || '' };
     }
     if (!batch) return startPlan(tasks[0],plans[0],confirmed);
-    const response = await A.request('run/batch',{keys:plans.map(plan => plan.key),allowDirty:!!confirmed.allowDirty,reviewOptions:confirmed.reviewOptions});
+    const response = await A.request('run/batch',{keys:plans.map(plan => plan.key),concurrency:Number(confirmed.concurrency || 1),
+      allowDirty:!!confirmed.allowDirty,reviewOptions:confirmed.reviewOptions});
     A.selection = null;
     A.runs = response.runs;
     A.render();
-    A.toast('已安排 ' + plans.length + ' 项验收，结果可在协作记录中查看');
+    A.toast('已安排 ' + plans.length + ' 项验收，结果见协作记录');
   }
   async function startPlan(t,plan,confirmed) {
     const label = $('[data-copied]',panel);
@@ -771,7 +791,7 @@
     A.markStale();
   }
   A.stopBatchReview = async batchId => {
-    if (!await A.ask('停止整批验收？','已写入的结论保留。正在验收和排队的任务将留在待验收。','停止整批','',true)) return;
+    if (!await A.ask('停止整批验收？','已进入写回的结论保留。其余正在验收和排队的任务将留在待验收。','停止整批','',true)) return;
     const response = await A.request('run/stop',{batchId});
     A.runs = response.runs;
     A.render();
