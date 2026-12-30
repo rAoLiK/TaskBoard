@@ -10,33 +10,35 @@
   function setupAppearance() {
     const key = 'engineering-board:appearance';
     const system = matchMedia('(prefers-color-scheme: dark)');
-    const choice = $('#appearance');
+    const button = $('#appearance');
     function apply() {
-      const auto = choice.value === 'system';
-      const mode = auto ? (system.matches ? 'dark' : 'light') : choice.value;
-      document.documentElement.dataset.appearance = mode;
-      const name = mode === 'dark' ? '深色' : '浅色';
-      choice.title = auto ? '外观 · 跟随系统（' + name + '）' : '外观 · ' + name;
+      const auto = button.dataset.mode === 'system';
+      const dark = auto ? system.matches : button.dataset.mode === 'dark';
+      document.documentElement.dataset.appearance = dark ? 'dark' : 'light';
+      const label = dark ? '切换到浅色' : '切换到深色';
+      button.setAttribute('aria-label', label);
+      button.title = label + (auto ? '（当前跟随系统）' : '（Shift + 点击恢复跟随系统）');
     }
-    function restore(value) {
-      choice.value = value === 'light' || value === 'dark' ? value : 'system';
+    function setPreference(value) {
+      button.dataset.mode = value === 'light' || value === 'dark' ? value : 'system';
       apply();
     }
     let saved;
     try { saved = localStorage.getItem(key); } catch { /* Storage may be disabled. */ }
-    restore(saved);
-    choice.addEventListener('change', () => {
-      apply();
+    setPreference(saved);
+    button.addEventListener('click', e => {
+      const next = document.documentElement.dataset.appearance === 'dark' ? 'light' : 'dark';
+      setPreference(e.shiftKey ? 'system' : next);
       try {
-        if (choice.value === 'system') localStorage.removeItem(key);
-        else localStorage.setItem(key, choice.value);
+        if (e.shiftKey) localStorage.removeItem(key);
+        else localStorage.setItem(key, next);
       } catch {
         A.toast('浏览器无法保存外观设置，本页仍可切换');
       }
     });
     system.addEventListener('change', apply);
     window.addEventListener('storage', e => {
-      if (e.key === key || e.key === null) restore(e.newValue);
+      if (e.key === key || e.key === null) setPreference(e.newValue);
     });
   }
   setupAppearance();
@@ -177,6 +179,11 @@
     A.selection = null;
     redraw(source, '[data-do=batch-start]');
   }
+  function showFilters(open) {
+    A.filtersOpen[A.view] = open;
+    $('.filters').hidden = !open;
+    $('#filter-toggle').setAttribute('aria-expanded', String(open));
+  }
   function toggleLane(status) {
     const refocus = document.activeElement.matches('.lane :focus-visible');
     A.expandedLane = A.expandedLane === status ? '' : status;
@@ -254,10 +261,21 @@
         });
         break;
       case 'backup': return A.openBackup();
+      case 'filter-toggle':
+        showFilters(!A.filtersOpen[A.view]);
+        if (A.filtersOpen[A.view] && el.matches(':focus-visible')) $('.search').focus();
+        return;
       case 'clear':
-        A.expandedLane = '';
-        A.filter = A.cleanFilter();
-        return redraw(el, '#task-q');
+        if (A.view === 'git') {
+          A.gitQuery = '';
+          A.remoteRefs = false;
+        } else if (A.view === 'log') {
+          A.logQuery = A.logKind = '';
+        } else {
+          A.expandedLane = '';
+          A.filter = A.cleanFilter();
+        }
+        return redraw(el, A.filtersOpen[A.view] ? '.search' : '#filter-toggle');
       case 'archive-filter':
         A.expandedLane = '';
         A.filter = { ...A.cleanFilter(), archived:!A.filter.archived };
@@ -419,8 +437,11 @@
     if (e.target === previewCard && preview.scrollHeight > preview.clientHeight && ['ArrowDown','ArrowUp'].includes(e.key)) {
       e.preventDefault();
       preview.scrollTop += e.key === 'ArrowDown' ? 48 : -48;
-    } else if (e.key === '/') { e.preventDefault(); $('.search')?.focus(); }
-    else if (e.key.toLowerCase() === 'n' && A.view === 'board') { e.preventDefault(); $('[data-do=add-task]')?.click(); }
+    } else if (e.key === '/' && $('#filter-toggle')) {
+      e.preventDefault();
+      showFilters(true);
+      $('.search').focus();
+    } else if (e.key.toLowerCase() === 'n' && A.view === 'board') { e.preventDefault(); $('[data-do=add-task]')?.click(); }
   });
 
   async function start() {

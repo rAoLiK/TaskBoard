@@ -30,7 +30,9 @@
   const A = window.Board = {
     C, $, $$, h, option, options, optList, selectFace, date, today, offline, cleanFilter,
     state: C.blank(), repos: {}, sources: {}, profiles: [], runs: {}, info: {}, view: 'board', mode: 'status', expandedLane: '',
-    pid: 0, filter: cleanFilter(), selection: null, showArchivedProjects: false, gitQuery: '', remoteRefs: false, logQuery: '', logKind: '',
+    pid: 0, filter: cleanFilter(), filtersOpen: { board: false, git: false, log: false },
+    selection: null, showArchivedProjects: false,
+    gitQuery: '', remoteRefs: false, logQuery: '', logKind: '',
     sort: 'priority', syncing: false, online: true, drag: null, connected: '', gitError: '',
     activeProjects: () => A.state.projects.filter(p => !p.archived),
     project: id => A.state.projects.find(p => p.id === Number(id)),

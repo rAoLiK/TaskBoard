@@ -132,10 +132,15 @@
       </select>
     </label>`;
   }
-  function heading(action) {
+  function heading(action, fields) {
+    const id = (A.view === 'board' ? 'task' : A.view) + '-filters';
     return `<div class="pagehead">
-      ${projectPicker()}
-      <div class="actions">${action}</div></div>`;
+      <div class="scope">${projectPicker()}${filterTools(id)}</div>
+      <div class="actions">${action}</div>
+    </div>
+    <div class="filters ${id}" id="${id}" role="search" aria-label="${PAGES[A.view]}筛选"${A.filtersOpen[A.view] ? '' : ' hidden'}>
+      ${fields}
+    </div>`;
   }
   function batchBar(archived) {
     if (!A.selection) return '';
@@ -163,32 +168,57 @@
           ${sorted.map(name => option(role + ':' + name, name, f.role)).join('')}</optgroup>`;
       }).join('');
   }
+  function filterTools(id) {
+    return `<div class="filter-tools">
+      <button class="link" id="filter-toggle" data-do="filter-toggle" aria-controls="${id}" aria-expanded="${pressed(A.filtersOpen[A.view])}">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 3.5h16l-6.2 7.2v4.7l-3.6 1.8v-6.5z"/>
+        </svg>筛选<span id="filter-count" hidden></span>
+      </button>
+      <button class="link" id="clear" data-do="clear" title="清除筛选" aria-label="清除筛选" hidden>
+        <svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <path d="m3.5 3.5 9 9m0-9-9 9"/>
+        </svg>
+      </button>
+    </div>`;
+  }
+  function syncFilterSummary() {
+    const count = $('#filter-count');
+    if (!count) return;
+    const active = [];
+    if (A.view === 'board' && A.filter.archived) active.push('已归档');
+    if (A.view === 'board' && A.expandedLane) active.push(C.STATUS[A.expandedLane]);
+    const query = $('.filters .search').value;
+    if (query) active.push('“' + query + '”');
+    for (const select of $$('.filters select')) {
+      if (select.value) active.push(select.selectedOptions[0].label);
+    }
+    if ($('#remote-refs')?.checked) active.push('显示全部远端跟踪分支');
+    count.textContent = active.length;
+    count.hidden = $('#clear').hidden = !active.length;
+    $('#filter-toggle').title = active.length ? active.join(' · ') : '筛选（/ 搜索）';
+  }
   function board() {
     const f = A.filter;
     const owners = ownerFilter();
     const rows = A.filtered();
     const modes = { status: '按阶段', branches: '按分支', list: '列表' };
-    const controls = `<div class="segments" role="group" aria-label="任务视图">
+    const controls = `<div class="filter-actions">
+        ${!A.selection && scoped().length ? '<button class="link" data-do="batch-start">批量管理</button>' : ''}
+        <button class="link archive-filter" aria-pressed="${pressed(f.archived)}" data-do="archive-filter">${f.archived ? '返回当前任务' : '已归档'}</button>
+      </div>
+      <div class="segments" role="group" aria-label="任务视图">
       ${Object.entries(modes).map(([v, name]) => `<button data-do="mode" data-mode="${v}" aria-pressed="${pressed(A.mode === v)}">${name}</button>`).join('')}
       </div>
       <button class="primary" data-do="add-task" aria-keyshortcuts="N"${A.activeProjects().length ? '' : ' disabled'}>新建任务</button>`;
-    return `${heading(controls)}
-      <div class="filters task-filters">
-        <input id="task-q" class="search" type="search" placeholder="搜索任务、会话或状态" aria-label="搜索任务" title="可搜索任务、会话、状态、编号或提交" value="${h(f.q)}">
+    const fields = `<input id="task-q" class="search" type="search" placeholder="搜索任务、会话或状态" aria-label="搜索任务" aria-keyshortcuts="/" title="可搜索任务、会话、状态、编号或提交" value="${h(f.q)}">
         <select id="branch-filter" data-filter="branch" aria-label="分支筛选" class="branch-filter">
           ${A.selectFace}<option value="">全部分支</option>${option('none','未关联分支',f.branch)}${branchSelect(f.branch)}</select>
         <select id="role-filter" data-filter="role" aria-label="负责人筛选">${owners}</select>
         <select id="priority-filter" data-filter="priority" aria-label="优先级筛选">${A.selectFace}<option value="">全部优先级</option>${optList(C.PRIORITY, f.priority)}</select>
         ${A.mode === 'list' ? `<select id="status-filter" aria-label="阶段筛选" data-filter="status">${A.selectFace}<option value="">全部阶段</option>${options(C.STATUS,f.status)}</select>` : ''}
-        <select id="mark-filter" aria-label="状态筛选" data-filter="mark">${markOptions(f.mark)}</select>
-        <div class="filter-tools">
-          <button data-do="clear" class="link" id="clear"${A.expandedLane || Object.values(f).some(Boolean) ? '' : ' hidden'}>清除筛选</button>
-          <div class="filter-actions">
-            ${!A.selection && scoped().length ? '<button class="link" data-do="batch-start">批量管理</button>' : ''}
-            <button class="link archive-filter" aria-pressed="${pressed(f.archived)}" data-do="archive-filter">${f.archived ? '返回当前任务' : '已归档'}</button>
-          </div>
-        </div>
-      </div>
+        <select id="mark-filter" aria-label="状态筛选" data-filter="mark">${markOptions(f.mark)}</select>`;
+    return `${heading(controls, fields)}
       ${batchBar(f.archived)}
       <div id="results">${boardBody(rows)}</div>`;
   }
@@ -529,10 +559,9 @@
   }
 
   function gitPage() {
-    return `${heading('<button data-do="navigate" data-view="projects">管理项目</button>')}
-      <div class="filters"><input id="git-q" type="search" class="search" aria-label="搜索分支" placeholder="搜索分支、提交或工作树" value="${h(A.gitQuery)}">
-      <label class="check"><input type="checkbox" id="remote-refs"${marked(A.remoteRefs)}>显示全部远端跟踪分支</label>
-      </div>
+    const fields = `<input id="git-q" type="search" class="search" aria-keyshortcuts="/" aria-label="搜索分支" placeholder="搜索分支、提交或工作树" value="${h(A.gitQuery)}">
+      <label class="check"><input type="checkbox" id="remote-refs"${marked(A.remoteRefs)}>显示全部远端跟踪分支</label>`;
+    return `${heading('<button data-do="navigate" data-view="projects">管理项目</button>', fields)}
       <div id="results">${gitBody()}</div>`;
   }
   function repoStatus(p, r) {
@@ -607,10 +636,10 @@
     </div>`;
   }).join('');
   function logPage() {
-    return `${heading(`<button data-do="report">导出任务报告</button>`)}
-      <div class="filters"><input type="search" id="log-q" class="search" placeholder="搜索任务、操作者或内容" aria-label="搜索记录" value="${h(A.logQuery)}">
-      <select id="log-kind" aria-label="记录类型">${A.selectFace}${options({ '': '全部记录', review: '交接与验收', note: '留言', task: '任务变更', project: '项目与分支' }, A.logKind)}</select>
-      </div><div id="results">${logBody()}</div>`;
+    const fields = `<input type="search" id="log-q" class="search" aria-keyshortcuts="/" placeholder="搜索任务、操作者或内容" aria-label="搜索记录" value="${h(A.logQuery)}">
+      <select id="log-kind" aria-label="记录类型">${A.selectFace}${options({ '': '全部记录', review: '交接与验收', note: '留言', task: '任务变更', project: '项目与分支' }, A.logKind)}</select>`;
+    return `${heading('<button data-do="report">导出任务报告</button>', fields)}
+      <div id="results">${logBody()}</div>`;
   }
   function logBody() {
     const codes = new Map(A.state.tasks.map(t=>[t.id,C.taskCode(t)]));
@@ -651,7 +680,7 @@
     const header = `<div class="pagehead"><h2 class="title">${inArchive ? '已归档项目' : '项目管理'}</h2>
         <div class="actions">
           ${!A.selection && rows.length ? '<button class="link" data-do="batch-start">批量管理</button>' : ''}
-          ${archived.length ? `<button class="link" data-do="project-archive-filter">${inArchive ? '返回项目列表' : '已归档项目'}</button>` : ''}
+          ${archived.length ? `<button class="link archive-filter" aria-pressed="${pressed(inArchive)}" data-do="project-archive-filter">${inArchive ? '返回项目列表' : '已归档项目'}</button>` : ''}
           ${inArchive || A.selection ? '' : '<button class="primary" data-do="new-project">添加项目</button>'}
         </div></div>${batchBar(inArchive)}`;
     const table = rows.length ? `<div class="scroll"><table class="project-table${A.selection ? '' : ' settings-table'}"><thead><tr>
@@ -743,9 +772,9 @@
       const rows = A.filtered();
       area.innerHTML = boardBody(rows);
       A.syncSelection();
-      $('#clear').hidden = !A.expandedLane && !Object.values(A.filter).some(Boolean);
     } else if (A.view === 'git') area.innerHTML = gitBody();
     else if (A.view === 'log') area.innerHTML = logBody();
+    syncFilterSummary();
     A.paintThemes(area);
     if (A.view === 'board') restoreLanes();
     A.syncTaskPreview();
@@ -759,6 +788,7 @@
     document.title = (A.view === 'projects' ? '' : (project(A.pid)?.name || '全部项目') + ' · ') + PAGES[A.view];
     rememberLanes();
     $('#main').innerHTML = ({ board, git: gitPage, log: logPage, projects: projectPage })[A.view]();
+    syncFilterSummary();
     A.paintThemes($('#main'));
     A.syncSelection();
     A.syncLabel();
