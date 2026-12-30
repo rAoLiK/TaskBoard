@@ -293,7 +293,6 @@
         if (JSON.stringify(old) !== JSON.stringify(A.state.projects)) A.refreshGit(true);
       } else {
         const changed = Object.keys(A.runs).join() !== Object.keys(runs).join() ||
-          Object.keys(runs).some(id => runs[id].batchId && runs[id].queued !== A.runs[id].queued) ||
           A.runFilterChanged(runs);
         A.runs = runs;
         if (changed) A.refreshView();

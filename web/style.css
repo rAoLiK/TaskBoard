@@ -115,7 +115,7 @@ button { padding: 6px 16px; }
 button, select, .check, [type=checkbox] { cursor: pointer; }
 button:disabled, select:disabled, input:disabled, fieldset:disabled button { cursor: default; opacity: .58; }
 button:not(:disabled,.link):hover { background-color: var(--control-fill-hover); border-color: var(--control-hover); }
-:is(input, select, textarea):enabled:hover:not(:focus),
+:is(input, select, textarea):enabled:hover:not(:focus,[type=checkbox]),
 .dialog-body .color-picker:hover:not(:focus-within) { border-color: var(--control-hover); }
 input:not([type=checkbox]), select, textarea { background-color: var(--field); }
 input::placeholder, textarea::placeholder { color: var(--placeholder); font-weight: 400; opacity: 1; }
@@ -124,9 +124,34 @@ input:not([type=checkbox]):focus, select:focus, textarea:focus, .dialog-body .co
   border-color: var(--focus); outline: 1px solid var(--focus); outline-offset: 0;
 }
 .bar nav button:focus-visible, .subtabs button:focus-visible, .segments button:focus-visible { outline-offset: -2px; }
-input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--link); flex-shrink: 0; }
-input[readonly], input:disabled, textarea[readonly], fieldset:disabled input { background: var(--disabled); }
+input[readonly], input:disabled:not([type=checkbox]), textarea[readonly] { background: var(--disabled); }
 textarea { resize: vertical; vertical-align: top; }
+
+/* Native checkboxes and the indicators inside toggle buttons share one glyph. */
+input[type=checkbox], .selection-box {
+  appearance: none; display: inline-grid; place-items: center; flex: none;
+  width: 15px; height: 15px; padding: 0; border-radius: 2px;
+  border: 1px solid var(--control-border); background: var(--surface);
+}
+input[type=checkbox]:is(:checked,:indeterminate), [aria-pressed=true] .selection-box {
+  background: var(--link); border-color: var(--link); color: var(--canvas);
+}
+input[type=checkbox]:checked::before, [aria-pressed=true] .selection-box::before {
+  content: ""; width: 13px; height: 13px; background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'%3E%3Cpath d='M2 6.5 5.2 9.6 11 3.2' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+input[type=checkbox]:indeterminate::before {
+  content: ""; width: 9px; height: 2px; background: currentColor; mask: none;
+}
+@media (forced-colors: active) {
+  input[type=checkbox], .selection-box {
+    forced-color-adjust: none; border-color: ButtonText; background: Canvas;
+  }
+  input[type=checkbox]:is(:checked,:indeterminate), [aria-pressed=true] .selection-box {
+    border-color: Highlight; background: Highlight; color: HighlightText;
+  }
+  input[type=checkbox]:focus-visible { outline-color: Highlight; }
+}
 
 /* Shared controls and native single-choice menus. */
 select, input:is([list], [role=combobox]) {
@@ -232,7 +257,7 @@ button.link {
 button.link:not(:disabled):hover { text-decoration: underline; text-underline-offset: 3px; }
 button.link.plain { color: var(--ink); font-weight: 600; }
 button.link.plain:not(:disabled):hover { color: var(--link); }
-:is(.system, .filters, .batch-bar, .batch-review-progress, .section-head, .lane header, .dialog-head, .dialog-foot) button.link, .check { min-height: 24px; }
+:is(.system, .filters, .batch-bar, .section-head, .lane header, .dialog-head, .dialog-foot) button.link, .check { min-height: 24px; }
 time, table, .subtabs, .task-meta input[type=date] { font-variant-numeric: tabular-nums; }
 .mono, .id, .priority, code, pre, kbd, samp { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .mono { font-size: 13px; }
@@ -320,7 +345,7 @@ main.frame { padding-top: 22px; padding-bottom: 50px; }
 
 /* Board */
 .kanban { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px; align-items: stretch; }
-.lane { --gutter: 10px; background: var(--pale); min-width: 0; min-height: 370px; }
+.lane { --gutter: 10px; --card-x: 15px; --card-y: 13px; background: var(--pale); min-width: 0; min-height: 370px; }
 .lane header {
   display: flex; align-items: center; gap: 16px; padding: 12px var(--gutter) 2px;
   cursor: zoom-in; user-select: none;
@@ -370,10 +395,16 @@ main.frame { padding-top: 22px; padding-bottom: 50px; }
   inset: 100% 5px auto; border: 1px solid var(--line); pointer-events: none;
 }
 .session-head:has([aria-expanded=false])::after { inset: calc(100% + 4px) 10px auto; }
-.session-head > :is(.link,.check) {
+.session-head > .link {
   position: absolute; right: 14px; bottom: 10px; min-height: 28px; font-size: 13px; white-space: nowrap;
 }
-.session-head > .check { gap: 5px; }
+/* Keep the checkbox independent of the expand button and aligned with task IDs. */
+.session-choice {
+  position: absolute; top: 0; left: 0; display: flex; align-items: center; cursor: pointer;
+  box-sizing: content-box; height: 1.5em; font-size: 13px;
+  border: 1px solid transparent; padding: var(--card-y) 6px 5px var(--card-x);
+}
+.session-choice + .session-summary .card-head { padding-left: 22px; gap: 7px; }
 .session-summary .card-head { gap: 8px; }
 .session-summary .folder { flex: none; width: 18px; height: 18px; }
 .session-summary .card-project { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -389,7 +420,10 @@ main.frame { padding-top: 22px; padding-bottom: 50px; }
   font-variant-numeric: tabular-nums;
 }
 .session-marks { flex-wrap: wrap; }
-.session-summary:not(:only-child) .session-marks { padding-right: 82px; }
+.session-summary:has(+ .link) .session-marks { padding-right: 82px; }
+@container (max-width: 267px) {
+  .session-choice + .session-summary .caption { position: absolute; clip-path: inset(50%); }
+}
 .session-count { gap: 4px; }
 @container (max-width: 245px) {
   .session-summary .card-head { gap: 6px; }
@@ -403,7 +437,7 @@ main.frame { padding-top: 22px; padding-bottom: 50px; }
 .member-phase { color: var(--muted); }
 .session-body > p { margin: 8px 4px 0; }
 .task-card, .session-summary, .preview-summary { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; line-height: 1.5; }
-.task-card, .session-summary { width: 100%; border: 1px solid transparent; padding: 13px 15px; text-align: left; }
+.task-card, .session-summary { width: 100%; border: 1px solid transparent; padding: var(--card-y) var(--card-x); text-align: left; }
 :is(.task-card, .session-summary):not(:disabled):hover { background: var(--surface); border-color: var(--rule); }
 .task-card[draggable=true]:active { cursor: grabbing; }
 .batch-bar {
@@ -411,24 +445,13 @@ main.frame { padding-top: 22px; padding-bottom: 50px; }
   padding: 10px 0; border-bottom: 1px solid var(--rule); gap: 8px 20px;
 }
 #selection-count { font-size: 13px; color: var(--secondary); font-variant-numeric: tabular-nums; }
-.batch-review-progress {
-  display: grid; grid-template-columns: auto auto minmax(0,1fr) auto; align-items: center; gap: 4px 16px;
-  padding-bottom: 10px; margin-bottom: 14px; border-bottom: 1px solid var(--rule); font-variant-numeric: tabular-nums;
-}
-.batch-review-progress .subtle { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.task-card[aria-pressed] .card-head::before, .task-table [aria-pressed]::before {
-  content: ""; flex: none; display: inline-block; width: 15px; height: 15px; align-self: center;
-  border: 1px solid var(--control-border); background: var(--surface); vertical-align: -2px;
-}
 .task-card[aria-pressed=true], .task-card[aria-pressed=true]:not(:disabled):hover,
+.session-head:has([data-select-session]:checked) > .session-summary,
 .task-table tr.selected { background: var(--selected); border-color: var(--link); }
-.task-card[aria-pressed=true] .card-head::before, .task-table [aria-pressed=true]::before {
-  content: "✓"; color: var(--canvas); background: var(--link); border-color: var(--link);
-  font: bold 12px/13px "Segoe UI", sans-serif; text-align: center;
-}
-.task-table [aria-pressed]::before { margin-right: 8px; }
+.task-table button[aria-pressed] { display: inline-flex; align-items: center; gap: 7px; }
 .task-table tr[data-do=task] { cursor: pointer; }
-.task-table tr[data-do=task]:has(button:disabled) { opacity: .6; cursor: default; }
+.task-table tr[data-do=task]:has(button:disabled) { opacity: .58; cursor: default; }
+.task-table tr[data-do=task] button:disabled { opacity: 1; }
 .batch-bar .link, .archive-filter, [data-do=batch-start] { white-space: nowrap; }
 .batch-bar button.danger:not(:disabled):hover, button.link.danger:not(:disabled):hover { color: var(--danger-hover); }
 .card-head { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--secondary); }
@@ -443,6 +466,13 @@ main.frame { padding-top: 22px; padding-bottom: 50px; }
   flex: none; width: 16px; height: 16px; pointer-events: none;
   fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
   color: var(--muted);
+}
+svg.task-mark { pointer-events: auto; }
+svg.task-mark > * { pointer-events: none; }
+#mark-tip {
+  position: fixed; z-index: 11; pointer-events: none; white-space: nowrap;
+  padding: 4px 9px; border-radius: 2px; font-size: 13px;
+  color: var(--toast-ink); background: var(--toast-bg); box-shadow: var(--menu-shadow);
 }
 .mark-symbol:is([data-state=doing],[data-state=claimed],[data-state=executing],[data-state=inspecting],[data-state=saving]) { color: var(--link); }
 .mark-symbol:is([data-state=review],[data-state=queued],[data-state=returned],[data-state=paused],
@@ -503,7 +533,7 @@ main.frame { padding-top: 22px; padding-bottom: 50px; }
 .compact .card-title { font-size: 14px; }
 
 #task-preview {
-  position: fixed; z-index: 10; pointer-events: none;
+  position: fixed; z-index: 10; cursor: pointer; overscroll-behavior: contain;
   max-height: min(560px, 100dvh - 24px); overflow: auto; overflow-wrap: anywhere;
   border: 1px solid var(--rule); background: var(--surface);
   box-shadow: 0 5px 20px light-dark(rgb(19 28 35 / 14%), rgb(0 0 0 / 40%));
@@ -569,7 +599,7 @@ tbody tr:hover, button.history-row:not(:disabled):hover { background-color: var(
 .project-table td, .connections td { overflow-wrap: anywhere; }
 .project-table [data-project-row] { cursor: pointer; }
 .project-table tr.selected, button.history-row[aria-current=true], button.history-row[aria-current=true]:hover { background: var(--selected); }
-.project-choice { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; }
+.project-choice { display: flex; align-items: center; gap: 7px; cursor: pointer; font-weight: 600; }
 .repo-path { max-width: 340px; }
 .connections { margin-top: 34px; }
 .event { display: grid; grid-template-columns: 152px minmax(0,1fr); gap: 18px; border-bottom: 1px solid var(--line); padding: 16px 0; }
@@ -612,10 +642,9 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
   width: 100%; font-weight: 400; color: var(--ink);
 }
 .dialog-body textarea { padding-block: 7px; }
-.dialog-body label > input, .dialog-body label > select, .dialog-body label > textarea { display: block; margin-top: 6px; }
+.dialog-body label > input:not([type=checkbox]), .dialog-body label > select, .dialog-body label > textarea { display: block; margin-top: 6px; }
 .dialog-body label:last-child { margin-bottom: 0; }
-.dialog-body label.inline-check { display: flex; align-items: center; margin: 0; font-size: 13px; font-weight: 400; }
-.dialog-body .inline-check input[type=checkbox] { margin: 0; }
+.dialog-body label.inline-check { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 13px; font-weight: 400; color: var(--secondary); }
 .dialog-body h3:not(:first-child) { margin-top: 22px; }
 .dialog-body h3 { margin-bottom: 10px; }
 .dialog-body p { margin: 0 0 12px; }
@@ -698,7 +727,6 @@ dialog fieldset { border: none; min-width: 0; padding: 0; }
 .counts, .commit-meta, div.compare-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 14px; }
 .counts span, div.compare-summary > span { white-space: nowrap; }
 .run-plan { margin-bottom: 16px; }
-#question .inline-check { gap: 8px; }
 #review-settings, #review-plan .inline-check, #session-plan .inline-check { margin-bottom: 12px; }
 #review-options:not([hidden]) + #review-plan .plan-default { display: none; }
 .batch-review-item { border-top: 1px solid var(--line); padding-block: 10px; }
@@ -734,19 +762,19 @@ div.compare-summary { padding: 12px; background: var(--pale); }
 .clipboard { position: fixed; top: -10000px; }
 @media (min-width: 1550px) {
   .kanban { gap: 20px; }
-  .lane { --gutter: 12px; }
-  .lane :is(.task-card, .session-summary) { padding: 15px 18px; }
-  .session-head > :is(.link,.check) { bottom: 12px; right: 18px; }
+  .lane { --gutter: 12px; --card-y: 15px; --card-x: 18px; }
+  .lane .compact { padding: var(--card-y) var(--card-x); }
+  .session-head > .link { bottom: 12px; right: 18px; }
 }
 @media (max-width: 1220px) {
   .frame { padding-inline: 24px; }
   .bar nav { gap: 22px; }
   .system { gap: 14px; }
   .kanban { gap: 12px; }
-  .task-card, .session-summary { padding: 12px; }
-  .session-head > :is(.link,.check) { bottom: 9px; right: 12px; }
+  .compact { padding: 12px; }
+  .session-head > .link { bottom: 9px; right: 12px; }
   .card-title { font-size: 15px; }
-  .lane { --gutter: 8px; }
+  .lane { --gutter: 8px; --card-y: 12px; --card-x: 12px; }
   .filters, .filter-tools { gap: 10px; }
   .filters select { --inset: 8px; --arrow-inset: 8px; min-width: 110px; }
   .filters .branch-filter { min-width: 124px; }
@@ -827,6 +855,8 @@ div.compare-summary { padding: 12px; background: var(--pale); }
   .event, .history .event { grid-template-columns: 1fr; gap: 3px; }
   .dialog-head, .dialog-foot { padding: 12px 15px; gap: 8px; flex-wrap: wrap; }
   .dialog-foot button:not(.link) { padding-inline: 11px; }
+  .dialog-foot:has([data-do=stop-batch-review]:not([hidden])) [data-run] { flex-basis: 100%; }
+  .dialog-foot [data-do=stop-batch-review] { margin-left: auto; }
   .dialog-body { padding: 16px; }
   .project-settings .subtabs { margin-inline: 16px; gap: 20px; }
   .dialog-head h2 { font-size: 17px; }
@@ -846,8 +876,6 @@ div.compare-summary { padding: 12px; background: var(--pale); }
 }
 @media (max-width: 590px) {
   .batch-bar { gap: 8px 12px; font-size: 13px; }
-  .batch-review-progress { grid-template-columns: auto 1fr auto; column-gap: 10px; }
-  .batch-review-progress .subtle { grid-row: 2; grid-column: 1 / -1; }
   .kanban { grid-template-columns: 1fr; }
   .lane { min-height: 0; }
   .task-filters select, .task-filters .branch-filter, .task-filters #mark-filter { flex: 1 1 40%; min-width: 0; }
@@ -918,7 +946,7 @@ div.compare-summary { padding: 12px; background: var(--pale); }
   .task-dialog .subtabs button { white-space: normal; }
 }
 @media print {
-  .system, .bar nav, .actions, .filters, .lane header .link, dialog, #toast, #task-preview, .matrix-tools { display: none !important; }
+  .system, .bar nav, .actions, .filters, .lane header .link, dialog, #toast, #task-preview, #mark-tip, .matrix-tools { display: none !important; }
   .kanban { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .task-card, tr, .event { break-inside: avoid; }
   .scroll { overflow: visible; }

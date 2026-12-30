@@ -475,7 +475,8 @@
         <div class="history">${A.events(events,true)}</div></div>` : ''}`;
     let footer;
     if (run) footer = `<span data-run="${t.id}" role="status" title="${h(run.cwd)}">${h(A.runLabel(run))}</span>` +
-      button('stop-run',stopLabel(run),'danger',check(run.stopping || run.finishing,'disabled'));
+      (run.batchId ? button('stop-batch-review','停止整批','link danger',`data-batch-id="${h(run.batchId)}"`) : '') +
+      button('stop-run',stopLabel(run),'danger');
     else if (A.offline && p.taskHead) footer = '<span class="subtle">工程任务 · 离线只读</span>' + gap + cancel;
     else if (locked) footer = p.archived ? '<span class="subtle">请先在项目管理中恢复项目</span>' :
       button('delete-task','删除','link danger') + gap + button('archive-task','恢复任务','primary');
@@ -492,6 +493,7 @@
     open({ type: 'task-dialog', title: heading, body, footer, tools: t && !run ? button('handoff','复制交接','link') : '',
       onSubmit: () => saveTask('save') });
     A.editor = { id: t?.id, pid, version: t?.version, branches, original: stored, locked, status, runId: run?.id };
+    if (run) syncStopButtons(run);
     if (defaults.draft) {
       dirty = true;
       if (field('note')) field('note').value = defaults.note || '';
@@ -547,8 +549,7 @@
       const run = A.runs[el.dataset.run];
       if (run) {
         el.textContent = A.runLabel(run);
-        const stop = el.closest('.dialog-foot')?.querySelector('[data-do=stop-run]');
-        if (stop) stop.disabled = !!(run.stopping || run.finishing);
+        if (el.closest('.dialog-foot')) syncStopButtons(run);
       }
     }
     const editor = A.editor;
@@ -889,6 +890,17 @@
   function stopLabel(run) {
     return run?.sessionRunId ? '停止整组' : run?.mode === 'acceptance' ? '停止验收' : '停止执行';
   }
+  function remainingReviews(batchId) {
+    return Object.values(A.runs).filter(r=>r.batchId === batchId && !r.stopping && !r.finishing).length;
+  }
+  function syncStopButtons(run) {
+    const stop = $('[data-do=stop-run]',panel);
+    stop.disabled = !!(run.stopping || run.finishing);
+    const batch = $('[data-do=stop-batch-review]',panel);
+    if (!batch) return;
+    batch.hidden = remainingReviews(batch.dataset.batchId) < 2;
+    stop.textContent = batch.hidden ? stopLabel(run) : '停止本项';
+  }
   A.stopSession = (id,run) => stopRun(id,run.id);
   async function stopRun(id,runId) {
     const run = A.runs[id];
@@ -899,17 +911,23 @@
     const warning = run.sessionRunId ? `将停止同一对话中的全部 ${run.sessionSize} 项任务，保留工作树中已有的改动。` :
       review ? '任务将保留在待验收。' : '保留工作树中已有的改动。';
     if (!await A.ask(title,warning,action,'',true)) return;
-    const response = await A.request('run/stop',{id,runId});
+    await submitStop({id,runId},run);
+  }
+  async function stopBatchReview(batchId) {
+    const run = A.runs[id()];
+    const count = remainingReviews(batchId);
+    C.ensure(run?.batchId === batchId && count > 1,'批次已变化，请重新核对验收进度');
+    if (!await A.ask('停止整批验收？',`本批正在验收或排队的 ${count} 项任务将留在待验收。已进入写回的结论保留。`,'停止整批','',true)) return;
+    await submitStop({batchId},run);
+  }
+  async function submitStop(target,run) {
+    const response = await A.request('run/stop',target);
     A.runs = response.runs;
-    if (run.sessionRunId || review || A.markFilter()) A.refreshView();
+    if (run.sessionRunId || run.mode === 'acceptance' || A.markFilter()) A.refreshView();
+    // Queued reviews disappear immediately, before the next poll.
+    if (A.editor?.runId === run.id && !A.runs[id()]) A.openTask(id());
     A.markStale();
   }
-  A.stopBatchReview = async batchId => {
-    if (!await A.ask('停止整批验收？','已进入写回的结论保留。其余正在验收和排队的任务将留在待验收。','停止整批','',true)) return;
-    const response = await A.request('run/stop',{batchId});
-    A.runs = response.runs;
-    A.render();
-  };
   function collect() {
     addRef();
     const session = val('session');
@@ -1849,6 +1867,7 @@
       case 'close': return A.tryClose();
       case 'start-run': case 'ai-review': return saveTask(op);
       case 'stop-run': return stopRun(A.editor.id,A.editor.runId);
+      case 'stop-batch-review': return stopBatchReview(d.batchId);
       case 'task-tab': return switchTab(d.tab);
       case 'new-check': switchTab('delivery'); $('#checks input[type=text]').focus(); break;
       case 'add-ref': addRef(); field('branch').focus(); break;

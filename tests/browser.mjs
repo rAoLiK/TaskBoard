@@ -91,6 +91,12 @@ test('会话按项目跨阶段折叠，悬停不弹窗，原列展开、按匹�
   await summary.hover(); await page.waitForTimeout(250);
   assert.ok(await loc('#task-preview').isHidden());
   assert.equal(await summary.locator('[title]').count(),0);
+  const count = summary.locator('.session-count').first();
+  await count.hover(); await loc('#mark-tip').waitFor();
+  assert.equal(await loc('#mark-tip').innerText(),await count.getAttribute('aria-label'));
+  assert.equal(await summary.getAttribute('aria-expanded'),'false');
+  await page.mouse.move(0,0);
+  assert.ok(await loc('#mark-tip').isHidden());
   await summary.focus(); await page.keyboard.press('Enter');
   assert.equal(await page.locator(group+' .task-card').count(),2);
   assert.doesNotMatch(await loc(group).innerText(),/检索记录/);
@@ -100,7 +106,9 @@ test('会话按项目跨阶段折叠，悬停不弹窗，原列展开、按匹�
   await member.locator('.card-head > .id').hover();
   await loc('#task-preview').waitFor();
   assert.match(await loc('#task-preview').innerText(),/迭代计划/);
-  await member.locator('.card-title').hover();
+  await loc('#task-preview .preview-meta').hover();
+  assert.ok(await loc('#task-preview').isVisible());
+  await page.mouse.move(0,0);
   await loc('#task-preview').waitFor({state:'hidden'});
   await summary.click();
   const search = loc('#task-q');
@@ -403,7 +411,7 @@ test('指派 AI 后确认执行，刷新进度并由人工验收', { timeout: 45
   await act('close'); await closed();
   await page.reload(); await loc('.task-card .card-head > .id').hover();
   await loc('#task-preview [data-run]').waitFor();
-  await act('task');
+  await loc('#task-preview .card-title').click();
   await loc('#panel [data-run]').waitFor();
   await loc('[data-do=approve]').waitFor({timeout:15000});
   assert.equal((await current()).status,'review');
@@ -588,6 +596,7 @@ test('AI 验收单独确认，保留人工入口和原负责人，证据不足�
   await confirm();
   await loc('[data-do=stop-run]').waitFor();
   assert.equal(await loc('[data-do=stop-run]').innerText(),'停止验收');
+  assert.equal(await page.locator('#panel [data-do=stop-batch-review]').count(),0);
   await loc('.acceptance-result').waitFor({timeout:15000});
   assert.match(await loc('.acceptance-result').innerText(),/验收通过[\s\S]*Claude[\s\S]*file.txt/);
   await click('[data-tab=history]');
@@ -628,7 +637,7 @@ test('AI 验收单独确认，保留人工入口和原负责人，证据不足�
   assert.deepEqual(errors,[]);
 });
 
-test('批量 AI 验收预览跳过原因，支持整批停止、刷新后继续和独立结论', {timeout:75000}, async t=>{
+test('批量 AI 验收复用任务状态，支持在详情停止整批、刷新后继续和独立结论', {timeout:75000}, async t=>{
   const { page, loc, click, act, confirm, errors, store, path, synced } = await setup(t,testAgent('acceptance',1800));
   await store.update({type:'project.add',data:{name:'验收工程',path}});
   await store.update({type:'project.add',data:{name:'未接入工程'}});
@@ -665,22 +674,31 @@ test('批量 AI 验收预览跳过原因，支持整批停止、刷新后继续�
     await confirm();
     const {runs} = await (await started).json();
     assert.equal(Object.values(runs).filter(r=>!r.queued).length,limit);
-    await loc('.batch-review-progress').waitFor();
-    const progress = await loc('.batch-review-progress').innerText();
-    assert.ok(progress.includes('验收中 ' + limit + ' 项'));
-    assert.equal(progress.includes('排队 1 项'),limit === 1);
-    assert.ok(await loc('.batch-review-progress').evaluate(el=>el.scrollWidth <= el.clientWidth+1));
+    await loc('.task-card [data-state=inspecting]').waitFor();
+    assert.ok(await loc('#results > .kanban:only-child').isVisible());
+    assert.equal(await page.locator('.task-card [data-state=inspecting]').count(),limit);
+    assert.equal(await page.locator('.task-card [data-state=queued]').count(),2-limit);
+    assert.equal(await page.locator('#main [data-do=stop-batch-review]').count(),0);
   };
   await start(1);
-  await act('stop-batch-review'); await confirm();
-  await loc('.batch-review-progress').waitFor({state:'hidden',timeout:15000});
+  await click('.task-card:has([data-state=queued])');
+  assert.match(await loc('#panel [data-run]').innerText(),/等待验收/);
+  assert.equal(await loc('#panel [data-do=stop-run]').innerText(),'停止本项');
+  assert.ok(await loc('#panel .dialog-foot').evaluate(el=>el.scrollWidth <= el.clientWidth+1));
+  await act('stop-batch-review');
+  assert.match(await loc('#question').innerText(),/2 项/);
+  await confirm();
+  await loc('#panel [data-do=ai-review]').waitFor();
+  await act('close');
+  await loc('.task-card [data-live-mark]').waitFor({state:'hidden',timeout:15000});
   assert.deepEqual((await store.read()).tasks.map(t=>t.status),['review','review','todo','review','review']);
   await page.setViewportSize({width:1366,height:800});
   await page.selectOption('#appearance','light');
   await start(2);
   await page.reload();
-  await loc('.batch-review-progress').waitFor();
-  await loc('.batch-review-progress').waitFor({state:'hidden',timeout:25000});
+  await loc('.task-card [data-state=inspecting]').waitFor();
+  assert.ok(await loc('#results > .kanban:only-child').isVisible());
+  await loc('.task-card [data-live-mark]').waitFor({state:'hidden',timeout:25000});
   const state = await store.read();
   assert.deepEqual(state.tasks.map(t=>t.status),['done','review','todo','review','review']);
   assert.ok(state.tasks.slice(2).every(t=>t.version===1));
@@ -725,8 +743,8 @@ test('安装 Pi 后重新打开可直接指派，批量验收可指定独立模�
   assert.equal(Object.keys(runs).length,2);
   assert.ok(Object.values(runs).every(r=>!r.queued));
   for (const r of Object.values(runs)) assert.deepEqual([r.agent,r.model,r.effort],['Pi','deepseek/deepseek-v4-pro','high']);
-  await loc('.batch-review-progress').waitFor();
-  await loc('.batch-review-progress').waitFor({state:'hidden',timeout:20000});
+  await loc('.task-card [data-state=inspecting]').waitFor();
+  await loc('.task-card [data-live-mark]').waitFor({state:'hidden',timeout:20000});
   const state = await store.read();
   assert.ok(state.tasks.every(t=>t.status==='done' && t.owner==='Codex' && t.model==='custom/model' && t.effort==='medium'));
   assert.ok(state.events.filter(e=>e.actor==='AI 验收 · Pi' && e.kind==='task.approve').length===2);
@@ -944,12 +962,45 @@ test('四列独立滚动，展开会话、切换单列和刷新不重置其他�
   await page.waitForTimeout(220);
   assert.ok(await preview.isHidden());
   await number.hover(); await preview.waitFor();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(240);
+  assert.ok(await preview.isHidden());
+  await card.locator('.card-title').hover();
+  await number.hover(); await preview.waitFor();
   await page.mouse.wheel(0,100);
   await page.waitForFunction(()=>document.querySelector('#task-preview').scrollTop > 0);
-  assert.deepEqual(await offsets(),[0,0,0,0]);
-  await card.locator('.card-title').hover();
+  const box = await preview.boundingBox();
+  await page.mouse.move(box.x+box.width/2,box.y+box.height-25,{steps:10});
+  const scrollTop = () => preview.evaluate(el=>el.scrollTop);
+  const top = await scrollTop();
+  await page.evaluate(()=>Board.refreshView());
+  assert.ok(await preview.isVisible());
+  assert.equal(await scrollTop(),top);
+  assert.equal(await card.getAttribute('aria-describedby'),'task-preview');
+  for (const delta of [2500,-2500]) {
+    await page.mouse.wheel(0,delta);
+    await page.waitForFunction(d=>{
+      const el = document.querySelector('#task-preview');
+      return d>0 ? el.scrollTop + el.clientHeight >= el.scrollHeight - 1 : el.scrollTop===0;
+    },delta);
+    await page.mouse.wheel(0,delta);
+    await page.waitForTimeout(140);
+    assert.ok(await preview.isVisible());
+    assert.deepEqual(await offsets(),[0,0,0,0]);
+    assert.equal(await page.evaluate(()=>window.scrollY),0);
+  }
+  await page.mouse.move(box.x+box.width+4,box.y+box.height-25);
   await preview.waitFor({state:'hidden'});
   assert.equal(await card.getAttribute('aria-describedby'),null);
+  await loc('.lane.review .task-card .card-head > .id').hover();
+  await preview.waitFor();
+  assert.ok(await preview.evaluate(el=>el.scrollHeight===el.clientHeight));
+  await page.mouse.wheel(0,240);
+  await page.waitForTimeout(140);
+  assert.ok(await preview.isVisible());
+  assert.deepEqual(await offsets(),[0,0,0,0]);
+  await page.mouse.move(0,0);
+  await preview.waitFor({state:'hidden'});
   await wheel('todo',212);
   await page.waitForTimeout(220);
   assert.ok(await preview.isHidden());
@@ -967,13 +1018,27 @@ test('四列独立滚动，展开会话、切换单列和刷新不重置其他�
   assert.deepEqual(await offsets(),expected);
   await act('batch-start'); await act('batch-end');
   assert.deepEqual(await offsets(),expected);
-  await act('refresh'); await synced();
+  const refreshed = page.waitForResponse(r=>r.url().endsWith('/api/git?refresh=1'));
+  await act('refresh'); await refreshed; await synced();
   assert.deepEqual(await offsets(),expected);
   await loc('#task-q').fill('测试');
   assert.deepEqual(await offsets(),[0,0,0,0]);
   await page.setViewportSize({width:375,height:720});
   assert.ok(await loc('.lane.todo .stack').evaluate(el=>el.scrollHeight>el.clientHeight));
   assert.ok(await loc('.lane.done header').evaluate(el=>el.getBoundingClientRect().top>innerHeight));
+  // The page itself scrolls on narrow screens. Short previews must trap the wheel too.
+  await loc('.lane.review .task-card .card-head > .id').hover();
+  await preview.waitFor();
+  const pageTop = await page.evaluate(()=>window.scrollY);
+  assert.ok(pageTop>0);
+  await preview.locator('.preview-meta').hover();
+  for (const delta of [420,-420]) {
+    await page.mouse.wheel(0,delta);
+    await page.waitForTimeout(140);
+    assert.equal(await page.evaluate(()=>window.scrollY),pageTop);
+    assert.deepEqual(await offsets(),[0,0,0,0]);
+    assert.ok(await preview.isVisible());
+  }
   assert.deepEqual(errors,[]);
 });
 
@@ -1114,7 +1179,7 @@ test('独立 AI 领取后实时更新进度，保留编辑草稿且不再提供�
   await loc('.doing .task-card .card-head > .id').hover(); await loc('#task-preview').waitFor();
   assert.match(await loc('#task-preview').innerText(),/正在联调 <probe>/);
   assert.equal(await page.locator('#task-preview probe').count(),0);
-  await act('task'); await fill('description','正在编辑的说明');
+  await loc('#task-preview .card-title').click(); await fill('description','正在编辑的说明');
   await update('task.edit',{progress:'联调已结束，整理报告'});
   assert.equal(await loc('#field-description').inputValue(),'正在编辑的说明');
   assert.ok(await loc('#stale').isVisible());
@@ -1294,6 +1359,11 @@ test('每张卡片仅有一个无文字状态图标，多分支实时同步图�
   const state = id => marks(id).first().getAttribute('data-state');
   assert.deepEqual(await Promise.all([1,2,3,4,5,6,7].map(state)),
     ['todo','doing','review','done','blocked','unknown','paused']);
+  const tip = loc('#mark-tip');
+  await marks(5).hover(); await tip.waitFor();
+  assert.equal(await tip.innerText(),'已阻塞');
+  assert.ok(await loc('#task-preview').isHidden());
+  await page.mouse.move(0,0); assert.ok(await tip.isHidden());
   const fits = async () => assert.ok(await page.locator('.task-card').evaluateAll(cards=>cards.every(card=>{
     const icons = card.querySelectorAll('svg.task-mark');
     const mark = icons[0];
@@ -1316,10 +1386,14 @@ test('每张卡片仅有一个无文字状态图标，多分支实时同步图�
   assert.equal(await state(6),'executing');
   assert.equal(await marks(3).count(),2);
   const card = await loc('.task-card[data-id="3"]').elementHandle();
+  await marks(3).first().hover(); await tip.waitFor();
+  assert.equal(await tip.innerText(),'排队等待验收');
   for (const [expected,changes] of [['queued',{}],['inspecting',{queued:false}],['stopping',{stopping:true}]]) {
     Object.assign(review,changes);
     await poll();
     assert.deepEqual(await marks(3).evaluateAll(els=>els.map(el=>el.dataset.state)),[expected,expected]);
+    await page.waitForFunction(()=>document.querySelector('#mark-tip:not([hidden])')?.textContent ===
+      document.querySelector('.task-mark:hover')?.getAttribute('aria-label') && !!document.querySelector('.task-mark:hover'));
     assert.ok(await card.evaluate(el=>el.isConnected));
   }
   // The run ID and board revision stay fixed while the icon changes.
@@ -1592,7 +1666,7 @@ test('阶段列双击全宽平铺，筛选、悬浮、新建和全选只作用�
   await cards.first().locator('.card-head > .id').hover(); await loc('#task-preview').waitFor();
   assert.match(await loc('#task-preview').innerText(),/悬浮验证/);
   assert.deepEqual(await cards.nth(1).boundingBox(),b);
-  await cards.first().click(); await loc('#field-title').waitFor();
+  await loc('#task-preview .card-title').click(); await loc('#field-title').waitFor();
   await escape(); await closed();
   assert.equal(await lanes.count(),1);
   await loc('#task-q').fill('不存在');
@@ -1626,6 +1700,67 @@ test('阶段列双击全宽平铺，筛选、悬浮、新建和全选只作用�
   await button('按阶段');
   assert.equal(await lanes.count(),4);
   assert.deepEqual(await store.read(),before);
+  assert.deepEqual(errors,[]);
+});
+
+test('任务、会话、全选、列表、项目和弹窗共用相同的勾选框和半选标记', {timeout:45000}, async t=>{
+  const {page,loc,act,click,button,store,synced,tab,closed,errors} = await setup(t);
+  await store.update({type:'project.add',data:{name:'勾选样式'}});
+  for (const title of ['检查文档','检查报告','单独核对']) {
+    await store.update({type:'task.add',projectId:1,data:{title,session:title==='单独核对'?'':'一起检查',
+      branches:['main'],checks:[{text:'已核对',done:true}]}});
+  }
+  await page.reload(); await loc('.session-summary').waitFor(); await synced();
+  const style = selector=>loc(selector).evaluate(el=>{
+    const box = getComputedStyle(el), mark = getComputedStyle(el,'::before');
+    return {size:[el.offsetWidth,el.offsetHeight],border:box.border,bg:box.backgroundColor,radius:box.borderRadius,
+      glyph:mark.content==='none' ? null : [mark.width,mark.height,mark.backgroundColor,mark.maskImage]};
+  });
+  const all = '#select-all', group = '[data-select-session]', single = '.task-card[data-id="3"]';
+  await act('session-toggle'); await act('batch-start');
+  assert.doesNotMatch(await loc('.session-head').innerText(),/选择本组/);
+  assert.match(await loc(group).getAttribute('aria-label'),/一起检查/);
+  for (const width of [320,1024,1600,1366]) {
+    await page.setViewportSize({width,height:800});
+    const inset = async (container,selector)=>loc(container).evaluate((el,sel)=>{
+      const card = el.getBoundingClientRect(), box = el.querySelector(sel).getBoundingClientRect();
+      return [box.x-card.x,box.y-card.y];
+    },selector);
+    assert.deepEqual(await inset('.session-head',group),await inset(single,'.selection-box'));
+    assert.ok(await loc('.session-head').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  }
+  const empty = await style(all);
+  assert.deepEqual(empty.size,[15,15]);
+  assert.deepEqual(await style(group),empty);
+  assert.deepEqual(await style(single+' .selection-box'),empty);
+  await click('.session-body .task-card');
+  assert.deepEqual(await style(group),await style(all));
+  assert.deepEqual((await style(group)).glyph.slice(0,2),['9px','2px']);
+  await loc(group).press('Space');
+  assert.equal(await loc('.session-summary').getAttribute('aria-expanded'),'true');
+  await click(single);
+  for (const mode of ['light','dark']) {
+    await page.selectOption('#appearance',mode);
+    const checked = await style(all);
+    assert.ok(checked.glyph && checked.glyph[3]!=='none');
+    for (const selector of [group,single+' .selection-box','.session-body .selection-box']) {
+      assert.deepEqual(await style(selector),checked);
+    }
+    const card = selector=>loc(selector).evaluate(el=>[getComputedStyle(el).backgroundColor,getComputedStyle(el).border]);
+    assert.deepEqual(await card('.session-summary'),await card(single));
+  }
+  const checked = await style(all);
+  await button('按分支');
+  assert.deepEqual(await style('.matrix .selection-box'),checked);
+  await button('列表');
+  assert.deepEqual(await style('.task-table .selection-box'),checked);
+  await loc('.task-table .task-mark').hover(); await loc('#mark-tip').waitFor();
+  assert.equal(await loc('#mark-tip').innerText(),'待处理');
+  await act('batch-end'); await act('task'); await tab('delivery');
+  assert.deepEqual(await style('#checks input[type=checkbox]'),checked);
+  await act('close'); await closed();
+  await button('项目管理'); await act('batch-start'); await loc(all).check();
+  assert.deepEqual(await style('[data-select-project]'),checked);
   assert.deepEqual(errors,[]);
 });
 
@@ -1935,7 +2070,8 @@ test('真实浏览器完成任务、分支、多窗口、备份和迁移操作',
     await loc('#role-filter').selectOption('ai');
     assert.equal(await page.locator(card).count(),1);
     await act('clear');
-    await loc(card).dragTo(loc('[data-drop=doing]'));
+    await hoverCard();
+    await preview.locator('.card-title').dragTo(loc('[data-drop=doing]'));
     await loc('[data-drop=doing] .task-card').waitFor();
     assert.equal((await current()).status,'doing');
     await button('按分支');
@@ -2207,8 +2343,9 @@ test('会话整组执行经确认只启动一次，逐项交付后可另选模�
   const runs = Object.values((await (await reviewing).json()).runs);
   assert.equal(runs.length,2);
   assert.ok(runs.every(r=>r.model==='gpt-6.2-sol' && r.effort==='high'));
-  await loc('.batch-review-progress').waitFor();
-  await loc('.batch-review-progress').waitFor({state:'hidden',timeout:25000});
+  await loc('.session-summary [data-state=inspecting]').waitFor();
+  assert.ok(await loc('#results > .kanban:only-child').isVisible());
+  await loc('.session-body [data-live-mark]').waitFor({state:'hidden',timeout:25000});
   const state = await store.read();
   assert.deepEqual(state.tasks.map(row=>row.status),['done','review']);
   assert.equal(await page.locator('.lane.review .session-summary').count(),1);

@@ -88,6 +88,8 @@
     const {icons,label:caption,ratio} = progress(all);
     return `<section class="session-group" data-session-id="${id}">
       <div class="session-head">
+        ${select ? `<label class="session-choice"><input type="checkbox" data-select-session="${id}"
+          aria-label="选择本组 · ${h(project(t.projectId).name)} · ${h(t.session)}"></label>` : ''}
         <button type="button" class="session-summary" data-do="session-toggle" data-id="${id}"
           aria-expanded="${expanded}" aria-controls="session-${id}">
           <span class="card-head">
@@ -101,8 +103,7 @@
           ${visible.length < all.length ? `<span class="small subtle">匹配 ${visible.length} 项</span>` : ''}
           <span class="session-marks">${icons}</span>
         </button>
-        ${select ? `<label class="check"><input type="checkbox" data-select-session="${id}">选择本组</label>` :
-          op ? `<button type="button" class="link${op === 'session-stop' ? ' danger' : ''}" data-do="${op}" data-id="${id}">${label}</button>` : ''}
+        ${op ? `<button type="button" class="link${op === 'session-stop' ? ' danger' : ''}" data-do="${op}" data-id="${id}">${label}</button>` : ''}
       </div>
       <div id="session-${id}" class="session-body"${expanded ? '' : ' hidden'}>
         ${expanded ? `${visible.map(t=>card(t,true,'member')).join('')}

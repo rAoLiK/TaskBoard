@@ -332,10 +332,14 @@
       if (!run) continue;
       const state = liveMark(run);
       if (icon.dataset.state === state) continue;
+      const [label,shape] = marks[state];
       const caption = icon.closest('#task-preview')?.querySelector('[data-mark-name]');
-      if (caption) caption.textContent = marks[state][0];
-      icon.outerHTML = markIcon(state,id);
+      if (caption) caption.textContent = label;
+      icon.dataset.state = state;
+      icon.setAttribute('aria-label',label);
+      icon.innerHTML = shape;
     }
+    A.syncMarkTip();
   };
 
   const taskIcon = t => markIcon(taskMark(t),!t.blocked && A.runs[t.id] && t.id);
@@ -343,8 +347,11 @@
   A.markOrder = Object.keys(marks);
   A.markLabel = state => marks[state][0];
   A.markSymbol = state => markIcon(state,null,true);
+  // The card or list button already exposes the selection via aria-pressed.
+  const selectionBox = () => A.selection ? '<span class="selection-box" aria-hidden="true"></span>' : '';
   function cardSummary(t, view = 'card') {
     return `<span class="card-head">
+        ${selectionBox()}
         <span class="id">${C.taskCode(t)}</span>
         ${view === 'member' ? `<span class="member-phase">${C.STATUS[t.status]}</span>` :
           `<span class="card-project" ${theme(t.projectId)}>${h(project(t.projectId).name)}</span>`}
@@ -495,7 +502,7 @@
       <th><button data-do="sort" data-by="due" class="link">截止${A.sort === 'due' ? ' ↑' : ''}</button></th>
       <th><button data-do="sort" data-by="updated" class="link">更新${A.sort === 'updated' ? ' ↓' : ''}</button></th></tr></thead>
       <tbody>${rows.map(t => `<tr${A.selection ? ` data-do="task" data-id="${t.id}"` : ''}>
-      <td><button class="link mono" data-do="task" data-id="${t.id}">${C.taskCode(t)}</button></td>
+      <td><button class="link mono" data-do="task" data-id="${t.id}">${selectionBox()}${C.taskCode(t)}</button></td>
       <td ${theme(t.projectId)}>${h(project(t.projectId).name)}</td>
       <td class="task-name"><div class="task-line">${taskIcon(t)}${A.selection ? `<strong>${h(t.title)}</strong>` : `<button class="link plain" data-do="task" data-id="${t.id}">${h(t.title)}</button>`}</div>
       ${t.session ? `<div class="muted small split">会话 · ${h(t.session)}</div>` : ''}
@@ -505,44 +512,20 @@
       <td>${due(t) || '—'}</td><td class="nowrap subtle" title="${date(t.updated,'full')}">${date(t.updated)}</td>
       </tr>`).join('')}</tbody></table></div>`;
   }
-  function reviewProgress() {
-    const groups = new Map();
-    for (const [id,run] of Object.entries(A.runs)) {
-      if (!run.batchId) continue;
-      if (!groups.has(run.batchId)) groups.set(run.batchId,[]);
-      groups.get(run.batchId).push({ id,run });
-    }
-    return [...groups].map(([batchId,items]) => {
-      const active = items.filter(item => !item.run.queued);
-      const queued = items.length - active.length;
-      const { run } = items[0];
-      const stopping = items.every(item => item.run.stopping || item.run.finishing);
-      const running = active.map(({id}) => A.task(id)).filter(Boolean);
-      const titles = running.map(t => A.taskLabel(t) + '  ' + t.title);
-      const phases = [run.agent,active.length && '验收中 ' + active.length + ' 项',queued && '排队 ' + queued + ' 项'];
-      if (running.length) phases.push(running.length === 1 ? titles[0] : running.map(A.taskLabel).join('、'));
-      return `<div class="batch-review-progress small">
-        <strong>批量 AI 验收</strong><span role="status">剩余 ${items.length}/${run.batchSize} 项</span>
-        <span class="subtle" title="${h(titles.join('\n'))}">${h(phases.filter(Boolean).join(' · '))}</span>
-        <button class="link danger" data-do="stop-batch-review" data-batch-id="${h(batchId)}"${stopping ? ' disabled' : ''}>停止整批</button>
-      </div>`;
-    }).join('');
-  }
   function boardBody(rows) {
     if (!A.activeProjects().length) return `<div class="empty"><p>${A.state.projects.length ? '项目已全部归档' : '尚未添加项目'}</p><button class="primary" data-do="new-project">添加项目</button>
       <button data-do="backup">导入备份</button></div>`;
-    const progress = A.filter.archived ? '' : reviewProgress();
     const mark = A.markFilter();
     const showBranches = A.mode === 'branches' && !A.filter.archived && (!mark || A.showEmptyRefs);
     if (!rows.length && !A.expandedLane && !showBranches) {
-      if (Object.values(A.filter).some(Boolean)) return progress + `<div class="empty">${A.filter.archived ? '暂无归档任务' : '没有符合条件的任务'}　<button class="link" data-do="clear">清除筛选</button></div>`;
+      if (Object.values(A.filter).some(Boolean)) return `<div class="empty">${A.filter.archived ? '暂无归档任务' : '没有符合条件的任务'}　<button class="link" data-do="clear">清除筛选</button></div>`;
     }
-    if (A.mode === 'list') return progress + table(rows);
+    if (A.mode === 'list') return table(rows);
     if (A.mode === 'branches') {
       const phases = new Set(rows.map(t=>t.status));
-      return progress + matrix(rows,mark && phases.size ? statusLabels.filter(([key])=>phases.has(key)) : statusLabels);
+      return matrix(rows,mark && phases.size ? statusLabels.filter(([key])=>phases.has(key)) : statusLabels);
     }
-    return progress + columns(rows,A.expandedLane ? [[A.expandedLane,C.STATUS[A.expandedLane]]] : statusLabels);
+    return columns(rows,A.expandedLane ? [[A.expandedLane,C.STATUS[A.expandedLane]]] : statusLabels);
   }
 
   function gitPage() {
@@ -755,7 +738,6 @@
   A.results = () => {
     const area = $('#results');
     if (!area) return;
-    A.hideTaskPreview();
     if (A.view === 'board') {
       rememberLanes();
       const rows = A.filtered();
@@ -766,9 +748,9 @@
     else if (A.view === 'log') area.innerHTML = logBody();
     A.paintThemes(area);
     if (A.view === 'board') restoreLanes();
+    A.syncTaskPreview();
   };
   A.render = () => {
-    A.hideTaskPreview();
     if (A.pid && !A.activeProjects().some(p => p.id === A.pid)) A.pid = 0;
     for (const el of $$('nav [data-view]')) {
       if (el.dataset.view === A.view) el.setAttribute('aria-current','page');
@@ -781,6 +763,7 @@
     A.syncSelection();
     A.syncLabel();
     restoreLanes();
+    A.syncTaskPreview();
   };
   A.refreshView = () => {
     if (A.drag) return;

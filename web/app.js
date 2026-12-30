@@ -4,7 +4,7 @@
   const panel = $('#panel');
   const prompt = $('#question');
   const preview = $('#task-preview');
-  let previewCard, previewNumber, showTimer;
+  let previewCard, showTimer;
 
   // Appearance is a browser preference, independent of board data and backups.
   function setupAppearance() {
@@ -41,23 +41,51 @@
   }
   setupAppearance();
 
+  // Use the same names as the status filter and screen readers. A fixed
+  // tooltip stays visible at the edges of independently scrolling lanes.
+  const markTip = $('#mark-tip');
+  const markTarget = '.task-mark, .session-count';
+  let markTimer;
+  function hideMarkTip() {
+    clearTimeout(markTimer);
+    markTip.hidden = true;
+  }
+  function showMarkTip() {
+    const target = $('.task-mark:hover, .session-count:hover');
+    if (!target || A.drag || panel.open || prompt.open) return hideMarkTip();
+    const box = target.getBoundingClientRect();
+    markTip.textContent = target.getAttribute('aria-label');
+    markTip.hidden = false;
+    const {width,height} = markTip.getBoundingClientRect();
+    const count = target.matches('.session-count');
+    const left = count ? box.left : box.left + (box.width - width) / 2;
+    const below = box.top < height + 12 || (count && box.bottom + height + 12 <= window.innerHeight);
+    markTip.style.left = Math.max(8,Math.min(left,document.documentElement.clientWidth-width-8)) + 'px';
+    markTip.style.top = (below ? box.bottom+6 : box.top-height-6) + 'px';
+  }
+  A.syncMarkTip = () => { if (!markTip.hidden) showMarkTip(); };
+  document.addEventListener('pointerover', e => {
+    if (e.pointerType === 'touch' || e.buttons || !e.target.matches(markTarget)) return;
+    clearTimeout(markTimer);
+    markTimer = setTimeout(showMarkTip,160);
+  });
+  document.addEventListener('pointerout', e => {
+    if (e.target.matches(markTarget)) hideMarkTip();
+  });
+  for (const event of ['pointerdown','keydown','blur','resize']) {
+    window.addEventListener(event, hideMarkTip, true);
+  }
+  window.addEventListener('scroll', () => {
+    if (!markTip.hidden) hideMarkTip();
+  }, true);
+
   A.hideTaskPreview = () => {
     clearTimeout(showTimer);
     previewCard?.removeAttribute('aria-describedby');
-    previewNumber?.removeEventListener('wheel', scrollPreview);
-    previewCard = previewNumber = null;
+    previewCard = null;
     preview.hidden = true;
     preview.replaceChildren();
   };
-
-  // The floating layer lets clicks and drags reach the original card.
-  function scrollPreview(e) {
-    if (e.ctrlKey || e.shiftKey || !e.deltaY) return;
-    const before = preview.scrollTop;
-    const unit = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? preview.clientHeight : 1;
-    preview.scrollTop += e.deltaY * unit;
-    if (preview.scrollTop !== before) e.preventDefault();
-  }
 
   function positionPreview(card) {
     const box = card.getBoundingClientRect();
@@ -71,40 +99,70 @@
     preview.style.top = Math.max(margin, Math.min(box.top, bottom)) + 'px';
   }
 
-  function showPreview(card, number) {
+  function fillPreview(card) {
+    previewCard = card;
+    preview.innerHTML = A.taskPreview(task(card.dataset.id));
+    A.paintThemes(preview);
+    preview.draggable = card.draggable;
+    card.setAttribute('aria-describedby', preview.id);
+  }
+
+  // Background refresh replaces the cards. Keep the floating frame anchored
+  // under the pointer, even for a task shown on several branch rows.
+  A.syncTaskPreview = () => {
+    A.syncMarkTip();
+    if (!previewCard) return;
+    if (A.selection || (!preview.hidden && !preview.matches(':hover'))) return A.hideTaskPreview();
+    const branch = previewCard.closest('[data-branch]')?.dataset.branch;
+    const card = $$(`.task-card[data-id="${previewCard.dataset.id}"]`).find(el =>
+      el.closest('[data-branch]')?.dataset.branch === branch);
+    if (!card) return A.hideTaskPreview();
+    if (preview.hidden) {
+      previewCard = card;
+      return;
+    }
+    const top = preview.scrollTop;
+    fillPreview(card);
+    preview.scrollTop = top;
+  };
+
+  function showPreview(card, delay = 0) {
     A.hideTaskPreview();
     if (A.selection) return;
     previewCard = card;
-    previewNumber = number;
     showTimer = setTimeout(() => {
-      const t = task(card.dataset.id);
-      if (!t || !card.isConnected || A.drag || panel.open || prompt.open) return A.hideTaskPreview();
-      preview.innerHTML = A.taskPreview(t);
-      A.paintThemes(preview);
+      const source = previewCard;
+      if (!source?.isConnected || !task(source.dataset.id) || A.drag || panel.open || prompt.open ||
+          (delay && !source.querySelector('.card-head > .id:hover'))) return A.hideTaskPreview();
+      fillPreview(source);
       preview.hidden = false;
       preview.scrollTop = 0;
-      positionPreview(card);
-      card.setAttribute('aria-describedby', preview.id);
-      if (preview.scrollHeight > preview.clientHeight) number?.addEventListener('wheel', scrollPreview, {passive:false});
-    }, number ? 160 : 0);
+      positionPreview(source);
+    }, delay);
   }
-  $('#main').addEventListener('pointerover', e => {
-    const number = e.target.closest('.task-card .card-head > .id');
-    if (!number || number.contains(e.relatedTarget) || e.pointerType === 'touch' || e.buttons || A.drag) return;
-    showPreview(number.closest('.task-card'), number);
+  preview.addEventListener('pointerleave', A.hideTaskPreview);
+  preview.addEventListener('click', () => previewCard?.click());
+  // Closing the overlay or scrolling a card under a stationary cursor fires
+  // pointerover too. Only an actual pointer move should start the hover delay.
+  $('#main').addEventListener('pointermove', e => {
+    if (e.pointerType === 'touch' || e.buttons || A.drag || A.selection || !e.target.matches('.task-card .card-head > .id')) return;
+    const card = e.target.closest('.task-card');
+    if (card !== previewCard) showPreview(card, 160);
   });
   $('#main').addEventListener('pointerout', e => {
-    const source = previewNumber || previewCard;
-    if (source?.contains(e.target) && !source.contains(e.relatedTarget)) A.hideTaskPreview();
+    if (preview.hidden && previewCard?.contains(e.target)) A.hideTaskPreview();
+  });
+  $('#main').addEventListener('pointerdown', () => {
+    if (preview.hidden && previewCard) A.hideTaskPreview();
   });
   $('#main').addEventListener('focusin', e => {
     if (e.target.matches('.task-card:focus-visible')) showPreview(e.target);
   });
   $('#main').addEventListener('focusout', e => {
-    if (e.target === previewCard) A.hideTaskPreview();
+    if (e.target === previewCard && !preview.matches(':hover')) A.hideTaskPreview();
   });
   document.addEventListener('scroll', e => {
-    if (previewCard && e.target !== preview) A.hideTaskPreview();
+    if (!preview.hidden && e.target !== preview && !preview.matches(':hover')) A.hideTaskPreview();
   }, true);
   window.addEventListener('resize', A.hideTaskPreview);
   window.addEventListener('blur', A.hideTaskPreview);
@@ -223,7 +281,6 @@
       case 'batch-start': A.selection = new Map(); A.render(); $('#select-all')?.focus(); break;
       case 'batch-end': return endSelection(el);
       case 'batch': return A.view === 'projects' ? A.manageProjects(d.op) : A.manageTasks(d.op);
-      case 'stop-batch-review': return A.stopBatchReview(d.batchId);
       case 'task': {
         A.hideTaskPreview();
         const id = Number(d.id);
@@ -316,9 +373,12 @@
     A.drag = null;
   }
   document.addEventListener('dragstart', e => {
-    const card = e.target.closest('.task-card[draggable=true]');
-    if (!card) return;
-    A.hideTaskPreview();
+    const card = e.target === preview ? previewCard : e.target.closest('.task-card');
+    if (!card?.draggable) return;
+    if (e.target === preview) {
+      e.dataTransfer.setDragImage(card, 20, 20);
+      requestAnimationFrame(A.hideTaskPreview);
+    } else A.hideTaskPreview();
     const t = task(card.dataset.id);
     A.drag = { t, from:card.closest('[data-drop]')?.dataset.branch };
     e.dataTransfer.effectAllowed = 'move';
@@ -350,9 +410,10 @@
       return;
     }
     if (e.key === 'Escape') {
+      if (previewCard) return A.hideTaskPreview();
       if (A.selection) endSelection(e.target);
       else if (A.expandedLane && !A.drag) toggleLane(A.expandedLane);
-      return A.hideTaskPreview();
+      return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
     if (e.target === previewCard && preview.scrollHeight > preview.clientHeight && ['ArrowDown','ArrowUp'].includes(e.key)) {
